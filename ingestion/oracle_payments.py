@@ -88,10 +88,16 @@ def initialize_schema():
         os.environ.get("ORACLE_APP_PASSWORD", "EcommerceDev123"),
     )
     with connect_app() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT table_name FROM user_tables")
+        existing_tables = {row[0] for row in cursor}
         for statement in TABLES:
+            table_name = statement.split()[2].upper()
+            if table_name in existing_tables:
+                continue
             try:
                 cursor.execute(statement)
-                print(f"Created {statement.split()[2]}", flush=True)
+                existing_tables.add(table_name)
+                print(f"Created {table_name}", flush=True)
             except oracledb.DatabaseError as exc:
                 if exc.args[0].code != 955:  # table already exists
                     raise

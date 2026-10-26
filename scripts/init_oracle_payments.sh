@@ -3,6 +3,12 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
+
+if ! python -c 'import oracledb' >/dev/null 2>&1; then
+    echo "ERROR: Python cannot import oracledb. Activate the ecommerce conda environment first." >&2
+    exit 1
+fi
+
 docker compose up -d oracle
 
 for attempt in {1..60}; do
