@@ -18,12 +18,22 @@ LAKEHOUSE_ROOT = Path(
     os.environ.get("ECOMMERCE_LAKEHOUSE_ROOT", PROJECT_ROOT / "lakehouse")
 ).resolve()
 
-BRONZE_PATH = (
-    LAKEHOUSE_ROOT / "bronze" / "ecommerce_events"
+# Opt-in Delta + partition for the raw layer. The defaults keep the original
+# Parquet layout so existing lakehouse data and checkpoints stay valid.
+BRONZE_FORMAT = os.environ.get("ECOMMERCE_BRONZE_FORMAT", "parquet").lower()
+BRONZE_PARTITION = os.environ.get("ECOMMERCE_BRONZE_PARTITION", "").strip()
+
+BRONZE_PATH = Path(
+    os.environ.get("ECOMMERCE_BRONZE_PATH",
+                   LAKEHOUSE_ROOT / "bronze" / "ecommerce_events")
 )
 
-CHECKPOINT_PATH = (
-    LAKEHOUSE_ROOT / "checkpoints" / "bronze_ingestion"
+CHECKPOINT_PATH = Path(
+    os.environ.get(
+        "ECOMMERCE_BRONZE_CHECKPOINT",
+        LAKEHOUSE_ROOT / "checkpoints"
+        / ("bronze_delta" if BRONZE_FORMAT == "delta" else "bronze_ingestion")
+    )
 )
 
 
@@ -161,9 +171,9 @@ def transform_to_bronze(kafka_df):
 # =========================================================
 
 def start_streaming(bronze_df, args):
-    return (
+    stream = (
         bronze_df.writeStream
-        .format("parquet")
+        .format(BRONZE_FORMAT)
         .outputMode("append")
         .queryName("ecommerce_bronze_ingestion")
         .option(
@@ -173,8 +183,11 @@ def start_streaming(bronze_df, args):
         .trigger(
             processingTime=f"{args.trigger_seconds} seconds"
         )
-        .start(str(BRONZE_PATH))
     )
+    partitions = [c.strip() for c in BRONZE_PARTITION.split(",") if c.strip()]
+    if BRONZE_FORMAT == "delta" and partitions:
+        stream = stream.partitionBy(*partitions)
+    return stream.start(str(BRONZE_PATH))
 
 
 # =========================================================
@@ -250,6 +263,11 @@ def main():
         bronze_df = transform_to_bronze(
             kafka_df
         )
+
+        if BRONZE_FORMAT == "delta" and BRONZE_PARTITION:
+            bronze_df = bronze_df.withColumn(
+                "event_date", F.to_date("kafka_timestamp")
+            )
 
         query = start_streaming(
             bronze_df,

@@ -27,7 +27,11 @@ LAKEHOUSE = Path(
     os.environ.get("ECOMMERCE_LAKEHOUSE_ROOT", PROJECT_ROOT / "lakehouse")
 ).resolve()
 
-BRONZE_PATH = LAKEHOUSE / "bronze" / "ecommerce_events"
+BRONZE_FORMAT = os.environ.get("ECOMMERCE_BRONZE_FORMAT", "parquet").lower()
+BRONZE_PATH = Path(
+    os.environ.get("ECOMMERCE_BRONZE_PATH",
+                   LAKEHOUSE / "bronze" / "ecommerce_events")
+)
 SILVER_PATH = LAKEHOUSE / "silver" / "ecommerce_events_delta"
 QUARANTINE_PATH = LAKEHOUSE / "quarantine" / "ecommerce_events_delta"
 
@@ -450,16 +454,17 @@ def main():
     query = None
 
     try:
-        bronze_stream = (
+        reader = (
             spark.readStream
-            .format("parquet")
+            .format(BRONZE_FORMAT)
             .schema(BRONZE_SCHEMA)
-            .option(
+        )
+        if BRONZE_FORMAT == "parquet":
+            reader = reader.option(
                 "maxFilesPerTrigger",
                 args.max_files_per_trigger
             )
-            .load(str(BRONZE_PATH))
-        )
+        bronze_stream = reader.load(str(BRONZE_PATH))
 
         validated = parse_and_validate(bronze_stream)
 
