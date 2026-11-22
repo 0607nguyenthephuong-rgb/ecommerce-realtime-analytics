@@ -1,0 +1,71 @@
+# Fast path + realtime serving for the ecommerce pipeline (Phase 1).
+#
+#   docker compose up -d postgres kafka ecommerce-oracle     # main stack first
+#   bash scripts/fetch_jars.sh                               # JARs must exist!
+#   docker compose -f deploy/flink/docker-compose.flink.yml up -d
+#
+# Joins the network created by the main stack, so postgres:5432 and kafka:19092
+# resolve. Relative paths are relative to this file.
+services:
+  flink-jobmanager:
+    image: flink:1.20.3-scala_2.12-java17
+    container_name: flink-jobmanager
+    environment:
+      TZ: UTC
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    volumes: &flink-volumes
+      - ./conf/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
+      - ./sql:/opt/sql:ro
+      - ./jars/flink-sql-connector-kafka-3.3.0-1.20.jar:/opt/flink/lib/flink-sql-connector-kafka-3.3.0-1.20.jar:ro
+      - ./jars/flink-connector-jdbc-3.4.0-1.20.jar:/opt/flink/lib/flink-connector-jdbc-3.4.0-1.20.jar:ro
+      - ./jars/postgresql-42.7.4.jar:/opt/flink/lib/postgresql-42.7.4.jar:ro
+      - flink_state:/opt/flink/state
+    networks: [ecommerce]
+
+  flink-taskmanager:
+    image: flink:1.20.3-scala_2.12-java17
+    container_name: flink-taskmanager
+    environment:
+      TZ: UTC
+    command: taskmanager
+    depends_on:
+      - flink-jobmanager
+    volumes: *flink-volumes
+    networks: [ecommerce]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: ecommerce-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rt_payments.json
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks: [ecommerce]
+
+  kafdrop:
+    image: obsidiandynamics/kafdrop:latest
+    container_name: ecommerce-kafdrop
+    ports:
+      - "9000:9000"
+    environment:
+      KAFKA_BROKERCONNECT: kafka:19092
+      JVM_OPTS: "-Xms64M -Xmx256M"
+    networks: [ecommerce]
+
+volumes:
+  flink_state:
+  grafana_data:
+
+networks:
+  ecommerce:
+    name: ecommerce-realtime-analytics_default
+    external: true
