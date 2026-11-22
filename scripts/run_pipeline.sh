@@ -22,6 +22,18 @@ GOLD_TRIGGER_SECONDS="${ECOMMERCE_GOLD_TRIGGER_SECONDS:-30}"
 SPARK_MASTER="${ECOMMERCE_SPARK_MASTER:-local[1]}"
 SPARK_DRIVER_MEMORY="${ECOMMERCE_SPARK_DRIVER_MEMORY:-1g}"
 
+# Bronze writes Parquet by default; setting ECOMMERCE_BRONZE_FORMAT=delta
+# switches the raw layer to Delta and needs the Delta package on the classpath.
+BRONZE_PACKAGES="org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8"
+BRONZE_CONF=()
+if [[ "${ECOMMERCE_BRONZE_FORMAT:-parquet}" == "delta" ]]; then
+    BRONZE_PACKAGES="$BRONZE_PACKAGES,io.delta:delta-spark_2.12:3.3.2"
+    BRONZE_CONF=(
+        --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
+        --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+    )
+fi
+
 # =====================================================
 # Validate environment
 # =====================================================
@@ -97,7 +109,10 @@ echo "Starting Bronze Streaming..."
 spark-submit \
     --master "$SPARK_MASTER" \
     --driver-memory "$SPARK_DRIVER_MEMORY" \
-    --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.8 \
+    --conf spark.eventLog.enabled=true \
+    --conf spark.eventLog.dir="file://$LOG_DIR/spark-events" \
+    --packages "$BRONZE_PACKAGES" \
+    "${BRONZE_CONF[@]}" \
     "$BRONZE_SCRIPT" \
     --bootstrap-servers "$BOOTSTRAP" \
     --topic "$TOPIC" \
@@ -116,6 +131,8 @@ echo "Starting Silver Streaming..."
 spark-submit \
     --master "$SPARK_MASTER" \
     --driver-memory "$SPARK_DRIVER_MEMORY" \
+    --conf spark.eventLog.enabled=true \
+    --conf spark.eventLog.dir="file://$LOG_DIR/spark-events" \
     --packages io.delta:delta-spark_2.12:3.3.2 \
     "$SILVER_SCRIPT" \
     --trigger-seconds "$SILVER_TRIGGER_SECONDS" \
@@ -133,6 +150,8 @@ echo "Starting Gold Streaming..."
 spark-submit \
     --master "$SPARK_MASTER" \
     --driver-memory "$SPARK_DRIVER_MEMORY" \
+    --conf spark.eventLog.enabled=true \
+    --conf spark.eventLog.dir="file://$LOG_DIR/spark-events" \
     --packages io.delta:delta-spark_2.12:3.3.2 \
     "$GOLD_SCRIPT" \
     --trigger-seconds "$GOLD_TRIGGER_SECONDS" \
@@ -147,6 +166,7 @@ GOLD_PID=$!
 echo "Starting Oracle Outbox Relay..."
 python -m producer.oracle_producer \
     --bootstrap-servers "$BOOTSTRAP" \
+    --batch-size "${ECOMMERCE_OUTBOX_BATCH_SIZE:-5000}" \
     > "$LOG_DIR/oracle_outbox.log" 2>&1 &
 ORACLE_OUTBOX_PID=$!
 

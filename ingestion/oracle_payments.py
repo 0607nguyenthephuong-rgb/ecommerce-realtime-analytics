@@ -55,6 +55,10 @@ TABLES = (
         created_at TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
         published_at TIMESTAMP WITH TIME ZONE
     )""",
+    # Without this index every relay batch scans and sorts the whole outbox,
+    # which caps throughput at a few hundred rows per minute.
+    """CREATE INDEX ix_outbox_pending
+        ON payment_outbox(published_at, created_at)""",
 )
 
 
