@@ -1,39 +1,41 @@
-# Báo cáo kiến trúc - Ecommerce Realtime Analytics
+# Architecture Report - Ecommerce Realtime Analytics
 
-## 1. Tóm tắt
+## 1. Summary
 
-Hệ thống biến log clickstream CSV thành hai sản phẩm dữ liệu chạy song song:
+The system turns CSV clickstream logs into two data products that run side by side:
 
-* **Lakehouse (Spark + Delta)** - dữ liệu lịch sử, ACID, time travel, phục vụ phân tích;
-* **Fast path (Flink + Postgres)** - chỉ số realtime theo cửa sổ 5 giây và bộ phát hiện
-  gian lận chuỗi bằng `MATCH_RECOGNIZE`.
+* **Lakehouse (Spark + Delta)** - historical data with ACID transactions, time travel
+  and merge-based deduplication, used for analytics;
+* **Fast path (Flink + Postgres)** - a 5 second realtime view and a sequence-based
+  fraud detector built with `MATCH_RECOGNIZE`.
 
-Nguồn sự thật là Oracle với **transactional outbox**, nên event không bị mất khi Kafka
-hoặc các job streaming gặp sự cố. Hai đường ống không chia sẻ writer và không chia sẻ
-state, nên lỗi ở một bên không ảnh hưởng bên còn lại.
+The source of truth is Oracle with a **transactional outbox**, so events are not lost
+when Kafka or a streaming job fails. The two paths share neither a writer nor state,
+so a failure on one side cannot damage the other.
 
-Kết quả đo trên 1.000.000 event: 997.355 event phân tích, 2.645 giao dịch bị từ chối,
-Silver 997.355 dòng (không trùng), Gold 154.428 dòng, doanh thu 246.596,28; 12/12 kiểm
-tra chất lượng đạt; compaction giảm Silver từ 166 file xuống 1 file; TaskManager bị
-dừng vẫn phục hồi từ checkpoint và không ghi trùng.
+Measured on 1,000,000 events: 997,355 analytics events and 2,645 declined payments;
+Silver holds 997,355 rows with no duplicates, Gold holds 154,428 product-day rows and
+246,596.28 in revenue; all 12 data-quality checks pass; compaction reduced Silver from
+166 files to 1; stopping the TaskManager restores from checkpoint without duplicates.
 
-## 2. Mục tiêu và phạm vi
+## 2. Goals and scope
 
-**Mục tiêu**
+**Goals**
 
-1. Mô phỏng luồng thương mại điện tử có giao dịch (order/payment) và outbox nhất quán.
-2. Xây lakehouse 3 tầng với chống trùng, quarantine và tổng hợp KPI.
-3. Thêm một đường realtime thực sự nhanh (giây) mà không phá lakehouse.
-4. Chứng minh khả năng chịu lỗi: dừng TaskManager, phục hồi từ checkpoint, không trùng dữ liệu.
-5. Có bộ kiểm thử và quy trình vận hành tái lập được.
+1. Simulate an ecommerce transaction flow (orders, payments) with a consistent outbox.
+2. Build a three-layer lakehouse with deduplication, quarantine and KPI aggregation.
+3. Add a genuinely fast (seconds) realtime path without disturbing the lakehouse.
+4. Prove fault tolerance: stop a TaskManager, recover from checkpoint, no duplicate rows.
+5. Ship a reproducible test suite and operations runbook.
 
-**Ngoài phạm vi (Future Work)**: Debezium CDC thay relay polling, MinIO/S3 cho
-lakehouse, Schema Registry + Avro, Prometheus, BI nâng cao (Trino/Superset), ML có giám sát.
+**Out of scope (future work)**: Debezium CDC instead of the polling relay, MinIO/S3 for
+the lakehouse, Schema Registry + Avro, Prometheus, advanced BI (Trino/Superset), and
+supervised machine learning.
 
-## 3. Kiến trúc
+## 3. Architecture
 
 ```text
-CSV -> producer -> Oracle (orders, payments, outbox + index pending)
+CSV -> producer -> Oracle (orders, payments, outbox + pending index)
                         | outbox relay (batch 5000, at-least-once)
                         v
                      Kafka
@@ -45,19 +47,19 @@ CSV -> producer -> Oracle (orders, payments, outbox + index pending)
                                                           -> Postgres fraud_alerts -> Grafana
 ```
 
-| Thành phần | Vai trò | Công nghệ |
+| Component | Role | Technology |
 | --- | --- | --- |
-| Ingestion | Ghi sự thật giao dịch + outbox | Python, Oracle 26ai Free |
-| Transport | Xương sống event, replay theo offset | Kafka 4.2.2 (KRaft, 3 partition/topic) |
-| Lakehouse | Lịch sử, ACID, MERGE, time travel | Spark 3.5.8 + Delta 3.3.2 |
-| Fast path | Cửa sổ 5 s, CEP chuỗi sự kiện | Flink 1.20.3 + JDBC/Kafka connector |
-| Serving realtime | Bảng nhỏ, upsert, đọc nhanh | Postgres 17 |
-| Dashboard | Realtime + sức khoẻ hệ thống | Grafana 11.3 (provisioning) |
-| Quan sát | Message/offset, job graph, lịch sử batch | Kafdrop, Flink UI, Spark History Server |
+| Ingestion | Records the transaction truth and the outbox | Python, Oracle 26ai Free |
+| Transport | Event backbone with offset replay | Kafka 4.2.2 (KRaft, 3 partitions per topic) |
+| Lakehouse | History, ACID, MERGE, time travel | Spark 3.5.8 + Delta 3.3.2 |
+| Fast path | 5 second windows and CEP | Flink 1.20.3 + Kafka/JDBC connectors |
+| Realtime serving | Small tables, upserts, fast reads | Postgres 17 |
+| Dashboards | Realtime metrics and alerts | Grafana 11.3 (provisioned) |
+| Observability | Messages/offsets, job graph, batch history | Kafdrop, Flink UI, Spark History Server |
 
-### 3.1 Hợp đồng dữ liệu
+### 3.1 Data contracts
 
-`ecommerce.events.replay` (mọi event, purchase có thêm trường thanh toán):
+`ecommerce.events.replay` (every event; purchases carry payment fields):
 
 ```json
 {"event_id":"...","event_time":"2019-10-01T00:00:32+00:00","event_type":"purchase",
@@ -66,7 +68,7 @@ CSV -> producer -> Oracle (orders, payments, outbox + index pending)
  "quantity":2,"order_id":"...","payment_id":"...","payment_status":"SUCCEEDED"}
 ```
 
-`ecommerce.payments` (chỉ giao dịch bị từ chối, **không** có price/category/brand):
+`ecommerce.payments` (declined payments only - no price/category/brand):
 
 ```json
 {"event_id":"...","event_time":"2020-04-01T00:00:02+00:00","event_type":"payment_failed",
@@ -74,98 +76,99 @@ CSV -> producer -> Oracle (orders, payments, outbox + index pending)
  "order_id":"...","payment_id":"...","payment_status":"DECLINED"}
 ```
 
-`ecommerce.alerts` (kết quả CEP): `alert_type`, `user_id`, `first_decline`,
+`ecommerce.alerts` (CEP output): `alert_type`, `user_id`, `first_decline`,
 `approved_at`, `declines`, `avg_declined_amount`, `approved_amount`, `detected_at`.
 
-Lưu ý triển khai: `event_time` là ISO-8601 có `T` và `+00:00`, không mili-giây;
-`price`/`amount` là **chuỗi** nên mọi job đều phải `CAST` sang `DECIMAL(20,2)`.
+Implementation notes: `event_time` is ISO-8601 with a `T` separator and `+00:00`
+offset and no milliseconds; `price`/`amount` are **strings**, so every job casts them
+to `DECIMAL(20,2)`.
 
-### 3.2 Mô hình nhất quán
+### 3.2 Consistency model
 
-| Chặng | Ngữ nghĩa | Cơ chế bù |
+| Hop | Semantics | Compensation |
 | --- | --- | --- |
-| Oracle -> Kafka | at-least-once | outbox + cập nhật `published_at` sau khi Kafka ack |
-| Kafka -> Bronze | đọc offset exactly-once | checkpoint Spark; append có thể lặp |
-| Bronze -> Silver | idempotent | `MERGE ON event_id` (đã kiểm chứng: 5.000 message lặp -> 0 dòng mới) |
-| Silver -> Gold | idempotent | `MERGE` + CDF, tính lại theo key |
-| Kafka -> Flink -> Postgres | state exactly-once, sink at-least-once | checkpoint 10 s + PK upsert |
+| Oracle -> Kafka | at-least-once | outbox + `published_at` set only after Kafka acks |
+| Kafka -> Bronze | exactly-once offset reads | Spark checkpoints; appends may repeat |
+| Bronze -> Silver | idempotent | `MERGE ON event_id` (verified: 5,000 repeated messages produced 0 new rows) |
+| Silver -> Gold | idempotent | `MERGE` over CDF, recompute by key |
+| Kafka -> Flink -> Postgres | exactly-once state, at-least-once sink | 10 s checkpoints + primary-key upserts |
 
-## 4. Các giai đoạn
+## 4. Phases
 
-| Phase | Nội dung | Trạng thái |
+| Phase | Content | Status |
 | --- | --- | --- |
-| 0 | Outbox, relay batch hoá, index outbox, pin image, `.env.example`, `--decline-rate` | Xong |
-| 1 | Flink fast path: 2 Kafka source, union, TUMBLE 5 s, Postgres + Grafana + Kafdrop | Xong |
-| 2 | CEP card-testing: `MATCH_RECOGNIZE`, dual sink (Kafka + Postgres), panel Grafana | Xong |
-| 3 | Compaction, DQ checks, DLQ export/publish, Spark History Server, Bronze Delta opt-in | Xong |
+| 0 | Outbox, batched relay, outbox index, pinned image, `.env.example`, `--decline-rate` | Done |
+| 1 | Flink fast path: two Kafka sources, union, TUMBLE 5 s, Postgres + Grafana + Kafdrop | Done |
+| 2 | Card-testing CEP: `MATCH_RECOGNIZE`, dual sink (Kafka + Postgres), Grafana panel | Done |
+| 3 | Compaction, data-quality checks, DLQ export/publish, Spark History Server, opt-in Delta Bronze | Done |
 
-## 5. Số liệu đo đạc
+## 5. Measurements
 
-### 5.1 Backfill 1.000.000 event
+### 5.1 Backfill of 1,000,000 events
 
-| Chỉ số | Giá trị |
+| Metric | Value |
 | --- | --- |
-| Event nạp vào Oracle | 1.000.003 |
-| Order (gồm cả bị từ chối) | 52.835 |
-| Giao dịch bị từ chối (5% purchase) | 2.645 |
-| Message analytics / payments | 997.355 / 2.645 |
-| Silver | 997.355 dòng, 997.355 event_id duy nhất, quarantine 0 |
-| Silver theo loại | view 419.901, cart 365.975, remove 161.291, purchase 50.188 |
-| Gold | 154.428 dòng, 2019-10-01..2019-10-07 |
-| Doanh thu | 246.596,28 (AOV 4,91; purchase/view 12,0%) |
-| Dung lượng Oracle | ~1,7 GB (1.735 bytes/event) |
-| Trần Oracle Free 12 GB | tương đương ~4,5 triệu event an toàn |
+| Events ingested into Oracle | 1,000,003 |
+| Orders (including declined) | 52,835 |
+| Declined payments (5% of purchases) | 2,645 |
+| Analytics / payments messages | 997,355 / 2,645 |
+| Silver | 997,355 rows, 997,355 unique event ids, quarantine 0 |
+| Silver by event type | view 419,901; cart 365,975; remove 161,291; purchase 50,188 |
+| Gold | 154,428 rows, 2019-10-01..2019-10-07 |
+| Revenue | 246,596.28 (AOV 4.91; purchase/view 12.0%) |
+| Oracle size | about 1.7 GB (1,735 bytes/event) |
+| Oracle Free 12 GB ceiling | roughly 4.5 million events remain safe |
 
-### 5.2 Hiệu năng và vận hành
+### 5.2 Performance and operations
 
-| Chỉ số | Trước | Sau |
+| Metric | Before | After |
 | --- | --- | --- |
-| Outbox relay | 24 event/s (1 message/flush) | 64+ event/s (batch 5000 + index) |
-| Silver active files | 166 file (10-30 s micro-batch) | **1 file** (108 MB) |
-| Gold active files | 151 file | **7 file** (1/ngày) |
-| Latency realtime | - | avg 8,7 s, max 16,5 s |
-| RAM demo (2 Flink job) | - | 6,4 / 11 GB |
-| RAM backfill (3 Spark app) | - | ~7,6 / 11 GB |
+| Outbox relay | 24 events/s (one message per flush) | 64+ events/s (batch 5000 + index) |
+| Silver active files | 166 files (10-30 s micro-batches) | **1 file** (108 MB) |
+| Gold active files | 151 files | **7 files** (one per day) |
+| Realtime latency | - | avg 8.7 s, max 16.5 s |
+| RAM in demo mode (2 Flink jobs) | - | 6.4 / 11 GB |
+| RAM in backfill mode (3 Spark apps) | - | about 7.6 / 11 GB |
 
-### 5.3 Kiểm thử
+### 5.3 Tests
 
-| Bài kiểm thử | Kết quả |
+| Test | Result |
 | --- | --- |
-| `pytest tests/` | **3 passed in 76,02 s** |
-| `scripts/dq_checks.py` | **12/12 PASS** (unique, not-null, price >= 0, type hợp lệ, gold khớp silver, không trùng) |
-| Chịu lỗi TaskManager | RUNNING -> RESTARTING -> RUNNING; `rt_payment_minute` 996 dòng/1.739 tx và `fraud_alerts` 7 dòng **không đổi**; PK unique 996/996 và 7/7 |
-| Checkpoint | job1 restored=5, completed=762, failed=0; job2 restored=5, completed=761, failed=0 |
+| `pytest tests/` | **3 passed in 76.02 s** |
+| `scripts/dq_checks.py` | **12/12 PASS** (unique ids, no nulls, price >= 0, valid event types, gold matches silver, no duplicates) |
+| TaskManager fault tolerance | RUNNING -> RESTARTING -> RUNNING; `rt_payment_minute` stayed at 996 rows / 1,739 transactions and `fraud_alerts` at 7 rows; primary keys unique (996/996 and 7/7) |
+| Checkpoints | job1 restored=5, completed=762, failed=0; job2 restored=5, completed=761, failed=0 |
 
-## 6. Trade-off
+## 6. Trade-offs
 
-| Quyết định | Lý do | Đánh đổi chấp nhận |
+| Decision | Reason | Accepted cost |
 | --- | --- | --- |
-| Dual path (Spark + Flink) | Spark micro-batch 10-30 s không đủ cho cảnh báo; Flink 5-9 s | Vận hành 2 engine, +3 GB RAM |
-| Flink không ghi Delta | Tránh 2 writer trên cùng bảng; Delta + Flink connector còn non | Dữ liệu realtime không nằm trong lakehouse |
-| Postgres làm serving | Đã có sẵn trong compose, upsert theo PK | Không có cache dưới mili-giây (không cần) |
-| Row time = Kafka timestamp | Dataset replay mang mốc 2019 | Cửa sổ là ingest-time, không phải event-time |
-| JDBC sink `TIMESTAMP(3)` + cast | Connector không hỗ trợ `TIMESTAMP_LTZ` | Phải ép `TZ=UTC` cho container |
-| `--decline-rate` mô phỏng | Dataset không có outcome thanh toán | Số liệu decline là giả lập, có khai báo |
-| `quantity = 1` | Dataset không có cột quantity | `purchase_count` chính là số lượng bán |
-| Bronze mặc định Parquet | Không phá dữ liệu/checkpoint đang có | Delta chỉ bật qua biến môi trường |
-| Chế độ thay ca (11 GB) | Không đủ RAM cho cả 2 đường | Lakehouse tĩnh trong lúc demo realtime |
-| Kafka 1 broker, RF=1 | Tài nguyên local | Không chịu được mất broker |
+| Dual path (Spark + Flink) | Spark micro-batches (10-30 s) are too slow for alerting; Flink delivers 5-9 s | Two engines to operate, +3 GB RAM |
+| Flink does not write Delta | Avoids two writers on one table; the Delta/Flink connector is less mature | Realtime data is not part of the lakehouse |
+| Postgres as serving layer | Already in the compose file, primary-key upserts | No sub-millisecond cache (not needed) |
+| Row time = Kafka timestamp | The replayed dataset carries 2019 timestamps | Windows are ingest-time, not event-time |
+| JDBC sink uses `TIMESTAMP(3)` + casts | The connector cannot convert `TIMESTAMP_LTZ` | Containers must run with `TZ=UTC` |
+| `--decline-rate` simulation | The dataset has no payment outcome column | Decline figures are simulated and explicitly flagged |
+| `quantity = 1` | The dataset has no quantity column | `purchase_count` is also the unit count |
+| Bronze stays Parquet by default | Protects existing data and checkpoints | Delta is opt-in through environment variables |
+| Shift modes (11 GB host) | Cannot hold both paths at once | The lakehouse is static while the realtime demo runs |
+| Single Kafka broker, RF=1 | Local resource budget | Cannot survive broker loss |
 
-## 7. Nhật ký sự cố và cách xử lý
+## 7. Incident log and fixes
 
-| # | Sự cố | Gốc rễ | Cách xử lý |
+| # | Incident | Root cause | Fix |
 | --- | --- | --- | --- |
-| 1 | `Failed to find data source: kafka` | 11/14 ivy jar bị 0 byte do tải hỏng | Xoá và tải lại, thêm kiểm tra `zipfile.testzip()` vào `fetch_jars.sh` |
-| 2 | Oracle pull `i/o timeout` | DNS ISP trả IP không phục vụ TLS | Sửa DNS cho container (`/etc/docker/daemon.json`), pin image bằng digest |
-| 3 | Producer dừng giữa replay | 131 dòng `price` âm, validate fail-fast | Lọc sang `data/clean/`, giữ nguyên line number của 50k event đầu |
-| 4 | Relay chỉ 8-16 event/s | outbox full-scan + 1 message/batch | Thêm index `(published_at, created_at)` và `--batch-size 5000` |
-| 5 | Pipeline chết ngay sau khi start | Gold checkpoint có commit nhưng bảng Gold bị thiếu | Guardrail phát hiện đúng; dời lakehouse hỏng và chạy lại sạch |
-| 6 | Reset Oracle treo hàng giờ | `DELETE` 1M dòng outbox + rollback 1 GB undo | Thêm `reset_oracle_fast.sh` (TRUNCATE); recreate volume khi cần |
-| 7 | Flink job RESTARTING liên tục | JDBC connector không hỗ trợ `TIMESTAMP_LTZ` | Sink dùng `TIMESTAMP(3)` + `CAST` + `TZ=UTC` |
-| 8 | Grafana không có datasource/dashboard | Compose trỏ `./grafana` sai cấp thư mục | Sửa thành `../grafana/...` |
-| 9 | CEP không bắn alert | `mode.sh demo` dừng cả outbox relay | `mode.sh` tự start relay ở chế độ demo |
-| 10 | `MATCH_RECOGNIZE` không khớp | 4 event cùng mili-giây nên thứ tự không xác định | Generator chèn gap 0,4 s giữa chuỗi D-D-D-A |
-| 11 | Sau reboot Kafka/Flink không lên | Các service không có restart policy | Khôi phục bằng `docker compose up -d` + `mode.sh demo` |
+| 1 | `Failed to find data source: kafka` | 11 of 14 ivy JARs were 0 bytes after a failed download | Deleted and re-downloaded; `fetch_jars.sh` now validates every JAR with `zipfile.testzip()` |
+| 2 | Oracle image pull `i/o timeout` | ISP DNS returned an IP that did not serve TLS | Fixed container DNS (`/etc/docker/daemon.json`) and pinned the image by digest |
+| 3 | Producer stopped mid-replay | 131 rows have negative prices and validation fails fast | Filtered into `data/clean/` while preserving the line numbers of the first 50k events |
+| 4 | Relay managed only 8-16 events/s | Full scan of the outbox plus one message per flush | Added index `(published_at, created_at)` and `--batch-size 5000` |
+| 5 | Pipeline died right after start | Gold checkpoint had a commit but the Gold table was missing | The guardrail caught it; moved the broken lakehouse aside and restarted clean |
+| 6 | Oracle reset hung for hours | `DELETE` of 1M outbox rows plus a 1 GB undo rollback | Added `reset_oracle_fast.sh` (TRUNCATE) and recreated the volume when needed |
+| 7 | Flink job stuck in RESTARTING | JDBC connector does not support `TIMESTAMP_LTZ` | Sink uses `TIMESTAMP(3)` + casts and containers run with `TZ=UTC` |
+| 8 | Grafana had no datasource or dashboard | Compose mounted `./grafana` one directory too deep | Changed the mounts to `../grafana/...` |
+| 9 | CEP produced no alerts | `mode.sh demo` also stopped the outbox relay | `mode.sh` now starts the relay in demo mode |
+| 10 | `MATCH_RECOGNIZE` never matched | Four events shared one millisecond, so ordering was undefined | The generator now inserts 0.4 s gaps inside the D-D-D-A chain |
+| 11 | Kafka/Flink did not start after reboot | Those services have no restart policy | Recover with `docker compose up -d` followed by `mode.sh demo` |
 
 ## 8. Runbook
 
@@ -176,44 +179,45 @@ bash scripts/run_pipeline.sh
 ECOMMERCE_DATA_DIR=data/clean bash scripts/run_producer.sh \
     --max-events 1000000 --speed 100000 --decline-rate 0.05
 
-# B. Demo realtime + CEP
+# B. Realtime demo + CEP
 PYTHON_BIN=/home/quyen/miniforge3/envs/ecommerce/bin/python bash scripts/mode.sh demo
 python scripts/gen_demo_traffic.py --rate 5 --decline-pct 20 --card-testing-every 30
 
-# C. Bảo trì
+# C. Maintenance
 bash scripts/compact.sh 168
 spark-submit --packages io.delta:delta-spark_2.12:3.3.2 scripts/dq_checks.py
 bash scripts/history_server.sh start
 
-# D. Sau reboot
+# D. After a reboot
 docker compose up -d oracle kafka postgres
 PYTHON_BIN=... bash scripts/mode.sh demo
 
 # E. Reset
-bash scripts/reset_kafka.sh (sau khi archive lakehouse)
+bash scripts/reset_kafka.sh   # after archiving the lakehouse
 bash scripts/reset_oracle_fast.sh
 ```
 
-Dashboard: Grafana 3000 (admin/admin) - Flink UI 8081 - Kafdrop 9000 - History 18080.
+Dashboards: Grafana 3000 (admin/admin) - Flink UI 8081 - Kafdrop 9000 - History 18080.
 
-## 9. Giả định
+## 9. Assumptions
 
-1. `price` là giá đơn vị, `quantity = 1` (dataset không có cột quantity).
-2. Kết quả thanh toán được mô phỏng theo `--decline-rate`, deterministic theo `event_id`.
-3. Doanh thu Gold = giá catalogue tại thời điểm checkout x quantity.
-4. `event_id` = `sha256(<đường dẫn tương đối>:<số dòng>)` nên replay cùng file là idempotent.
+1. `price` is the unit price and `quantity` is 1 (the dataset has no quantity column).
+2. Payment outcomes are simulated with `--decline-rate`, deterministically per `event_id`.
+3. Gold revenue equals the catalogue price at checkout multiplied by quantity.
+4. `event_id` is `sha256(<relative path>:<line number>)`, so replaying the same file is idempotent.
 
-## 10. Hạn chế và Future Work
+## 10. Limitations and future work
 
-* Outbox relay vẫn là polling -> **Debezium + Outbox Event Router**.
-* Kafka 1 broker, PLAINTEXT, mật khẩu trong compose -> SASL/TLS, secrets manager.
-* Lakehouse trên filesystem local -> **MinIO/S3**; Bronze mặc định Parquet -> chuyển hẳn Delta.
-* Chưa có Schema Registry/Avro -> data contract chặt hơn.
-* Chưa có Prometheus; lưu ý Spark không dùng consumer group nên phải đo freshness/checkpoint.
-* Latency 8,7 s có thể giảm còn ~3-5 s (window 3 s, poll 0,5 s) nếu cần.
-* ML fraud cần nhãn; hiện dùng rule/CEP.
+* The relay still polls Oracle -> **Debezium with the Outbox Event Router**.
+* Single Kafka broker, PLAINTEXT, credentials in compose -> SASL/TLS and a secrets manager.
+* Lakehouse on the local filesystem -> **MinIO/S3**; Bronze Parquet -> Delta as the default.
+* No Schema Registry/Avro yet -> stricter data contracts.
+* No Prometheus yet; note that Spark does not use a consumer group, so freshness and
+  checkpoint offsets are the right lag signals.
+* Latency of 8.7 s can drop to roughly 3-5 s with a 3 s window and 0.5 s relay polling.
+* Supervised fraud ML needs labels; rules and CEP are used instead.
 
-## 11. Cách tái lập
+## 11. Reproduction
 
 ```bash
 git checkout <branch>

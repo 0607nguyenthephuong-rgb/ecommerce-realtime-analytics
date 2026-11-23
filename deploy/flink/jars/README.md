@@ -1,26 +1,27 @@
 # Flink connector JARs
 
-`docker-compose.flink.yml` mount **từng file** trong thư mục này vào
-`/opt/flink/lib/`. Không mount cả thư mục, vì sẽ che mất JAR mặc định của image.
+`docker-compose.flink.yml` mounts **individual files** from this directory into
+`/opt/flink/lib/`. Never mount the whole directory: that would hide the JARs that
+ship with the image.
 
-| File (tên mount cố định) | Vai trò |
+| File (mount name is fixed) | Purpose |
 | --- | --- |
-| `flink-sql-connector-kafka-3.3.0-1.20.jar` | Kafka source cho Flink 1.20 |
-| `flink-connector-jdbc-3.4.0-1.20.jar` | JDBC sink (upsert Postgres) |
-| `postgresql-42.7.4.jar` | driver PostgreSQL |
+| `flink-sql-connector-kafka-3.3.0-1.20.jar` | Kafka source for Flink 1.20 |
+| `flink-connector-jdbc-3.4.0-1.20.jar` | JDBC sink (Postgres upsert) |
+| `postgresql-42.7.4.jar` | PostgreSQL driver |
 
-Tải bằng:
+Download them with:
 
 ```bash
 bash scripts/fetch_jars.sh
-CHECK_IMAGE=1 bash scripts/fetch_jars.sh   # kèm kiểm tra flink-json trong image
+CHECK_IMAGE=1 bash scripts/fetch_jars.sh   # also checks for flink-json in the image
 ```
 
-Lưu ý:
+Notes:
 
-- Nếu file **không tồn tại**, Docker sẽ tạo **thư mục rỗng** cùng tên và
-  `/opt/flink/lib` bị che ⇒ job lỗi `ClassNotFoundException`. Luôn chạy
-  `fetch_jars.sh` trước `docker compose up`.
-- `format = json` cần `flink-json`; image `flink:1.20.3-scala_2.12-java17` thường đã có sẵn
-  (kiểm tra bằng `CHECK_IMAGE=1`).
-- Các JAR trong thư mục này bị `.gitignore` chặn (không commit binary).
+- If a file is **missing**, Docker creates an **empty directory** with that name and
+  shadows `/opt/flink/lib`, so the job fails with `ClassNotFoundException`. Always run
+  `fetch_jars.sh` before `docker compose up`.
+- `format = json` needs `flink-json`; the `flink:1.20.3-scala_2.12-java17` image already
+  ships it (verify with `CHECK_IMAGE=1`).
+- These JARs are git-ignored and are never committed.
