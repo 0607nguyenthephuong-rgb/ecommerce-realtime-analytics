@@ -11,13 +11,27 @@ CSV files
 Oracle ── orders, payment results, transactional outbox
    │
    └── outbox relay ──► Kafka (one broker)
-                         ├── ecommerce.events.replay ──► Bronze ──► Silver ──► Gold
-                         └── ecommerce.payments      ──► declined payments
+                         ├── ecommerce.events.replay ──► Bronze ──► Silver ──► Gold analytics
+                         │               │                        │
+                         │               │                        └── Spark recommendation bundle/index
+                         │               │                             └── PostgreSQL serving tables
+                         │               └── Flink session/trending ──► recommendation topics
+                         │                                               └── PostgreSQL projection
+                         └── ecommerce.payments ──► declined payments
+
+PostgreSQL ──► candidate retrieval + LightGBM or heuristic ──► FastAPI
 ```
 
 The CSV producer sends events directly to Oracle. Oracle records orders and simulated payment outcomes, then stores publishable events in an outbox in the same transaction. The relay sends committed outbox events to Kafka. Successful purchases and shopping activity feed the analytics topic; declined payments use the payments topic.
 
 Spark reads the analytics topic into **Bronze** (raw Parquet), validates and deduplicates records in **Silver** (Delta), and aggregates daily product metrics in **Gold** (Delta). Invalid records are written to a quarantine Delta table. Payment processing is a simulation; no external payment gateway is involved.
+
+Recommendation has its own feature output under `lakehouse/gold_ml/`. A Spark
+backfill builds historical user and product features from a pinned Silver
+version. Flink consumes the same Kafka analytics topic for current sessions
+and trending. PostgreSQL holds the published feature bundle and live
+projections used by the API. Gold analytics and recommendation features serve
+different purposes.
 
 ## Project structure
 
@@ -29,41 +43,146 @@ ecommerce/
 ├── notebooks/            # Read-only Bronze, Silver, and Gold inspection
 ├── producer/             # CSV replay and Oracle-to-Kafka outbox relay
 ├── streaming/            # Spark Bronze, Silver, and Gold jobs
-├── scripts/              # Pipeline, producer, Oracle setup, Kafka reset
+├── recommendation/       # Feature batches, retrieval, training, API
+├── flink-recommendation/ # Flink session and trending job
+├── configs/              # Recommendation settings
+├── deploy/               # PostgreSQL migration and Flink configuration
+├── scripts/              # Pipeline, producer, recommendation commands
 ├── tests/                # Pipeline and payment checks
 ├── lakehouse/            # Generated tables and streaming checkpoints
 ├── logs/                 # Generated job logs
-├── docker-compose.yml    # Local Oracle, Kafka, and PostgreSQL services
-└── requirements.txt      # Python dependencies
+├── docker-compose.yml    # Oracle, Kafka, PostgreSQL, optional Flink profile
+├── requirements.txt      # Pipeline Python dependencies
+└── requirements-recommendation.txt # Recommendation Python dependencies
 ```
 
 The `lakehouse/` and `logs/` directories are created at runtime and are not tracked by Git.
 
-## Run locally
+## Run the full pipeline
 
-Use WSL or Linux with Docker Compose, Java, Spark 3.5.8 (`spark-submit` on `PATH`), and the `ecommerce` conda environment. Install Python dependencies with `pip install -r requirements.txt`. Spark downloads its Kafka and Delta packages on the first run.
-
-In each terminal, activate the environment and point Spark to its Python interpreter:
+Use WSL or Linux with Docker Compose, Java for local Spark, Spark 3.5.8
+(`spark-submit` on `PATH`), Maven 3.9+, and the `ecommerce` conda environment.
+Run commands from the repository root. The Flink service uses the
+`recommendation` Compose profile; Spark runs on the WSL host. Install both
+dependency sets once:
 
 ```bash
 conda activate ecommerce
+python -m pip install -r requirements.txt -r requirements-recommendation.txt
 export PYSPARK_PYTHON="$CONDA_PREFIX/bin/python"
 export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
+docker compose up -d oracle kafka postgres
 ```
 
-Start Oracle, Kafka, the outbox relay, and the Spark jobs in one terminal:
+Repeat the `conda activate` and two `PYSPARK_*` exports in each new terminal
+that runs Spark.
+
+### 1. Stream CSV through Oracle, Kafka, and the lakehouse
+
+In terminal 1, start the Oracle outbox relay and all three Spark streaming
+jobs. Keep this terminal open:
 
 ```bash
 bash scripts/run_pipeline.sh
 ```
 
-Replay the sample CSV into Oracle from another terminal:
+In terminal 2, replay CSV records into Oracle. For a three-row wiring check:
 
 ```bash
+conda activate ecommerce
 ECOMMERCE_DATA_DIR=examples bash scripts/run_producer.sh --max-events 3 --speed 1000000
 ```
 
-By default, the producer reads CSV files from `data/`. Set `ECOMMERCE_DATA_DIR` to another directory to change the source. Pipeline logs appear in `logs/`; Bronze, Silver, Gold, and quarantine tables appear under `lakehouse/`.
+For your own data, put sorted CSV files in `data/` and run
+`bash scripts/run_producer.sh`; use `--max-events` to limit a test replay.
+Wait for the producer to finish, the Oracle outbox relay to publish its rows,
+and Bronze/Silver/Gold logs to stop reporting new batches. Inspect
+`logs/oracle_outbox.log`, `logs/bronze.log`, `logs/silver.log`, and
+`logs/gold.log`. The sample CSV demonstrates wiring only; it is too small
+for personalized recommendations.
+
+### 2. Build and publish the first recommendation bundle
+
+On an 11 GB WSL host, stop terminal 1 with Ctrl+C after Silver catches up so
+the Spark backfill has room. Activate the environment in a new terminal and
+inspect the Silver version, date range, and row count:
+
+```bash
+conda activate ecommerce
+export PYSPARK_PYTHON="$CONDA_PREFIX/bin/python"
+export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
+python -m recommendation.cli inspect
+bash scripts/setup_recommendation.sh
+```
+
+Choose a UTC cutoff within the completed Silver data. Set the frontier only
+after confirming all input through that time reached Silver; its maximum
+`event_time` alone does not prove completeness. Replace the two values below
+with timestamps for your replay:
+
+```bash
+export RECO_AS_OF=2019-10-01T00:45:00Z
+export RECO_FRONTIER=2019-10-01T00:45:00Z
+python -m recommendation.cli backfill \
+  --as-of "$RECO_AS_OF" --source-frontier "$RECO_FRONTIER"
+python -m recommendation.cli build-index --as-of "$RECO_AS_OF"
+export RECO_BUNDLE_ID=replace_with_backfill_run_id
+export RECO_INDEX_ID=replace_with_index_version
+python -m recommendation.cli materialize \
+  --bundle-version "$RECO_BUNDLE_ID" --index-version "$RECO_INDEX_ID"
+```
+
+The first two commands print the IDs used by `materialize`. The bundle and
+index are stored under `lakehouse/gold_ml/`; `materialize` publishes them to
+PostgreSQL. The example timestamps are illustrative, not a claim that your
+current Silver table is complete through that time. Avoid reset scripts for
+normal setup.
+
+### 3. Start Flink and the recommendation API
+
+```bash
+bash scripts/run_recommendation.sh build
+bash scripts/run_recommendation.sh start-online
+bash scripts/run_recommendation.sh status
+curl http://127.0.0.1:8000/health/ready
+curl 'http://127.0.0.1:8000/v1/recommendations?user_id=101&limit=20'
+```
+
+`start-online` downloads Flink connector JARs, creates recommendation Kafka
+topics and PostgreSQL tables, starts Flink via
+`docker compose --profile recommendation`, and launches the projection
+consumer and FastAPI. The Flink UI is at <http://127.0.0.1:8081>. To stop
+the online jobs with a Flink savepoint, run
+`bash scripts/run_recommendation.sh stop-online`.
+
+### 4. Refresh features when more events arrive
+
+For an additional CSV batch, run the ingestion pipeline and producer again,
+wait until Silver catches up, and choose a later verified cutoff. Then:
+
+```bash
+export RECO_NEXT_AS_OF=replace_with_later_UTC_timestamp
+export RECO_NEXT_FRONTIER=replace_with_verified_UTC_frontier
+python -m recommendation.cli refresh \
+  --as-of "$RECO_NEXT_AS_OF" --source-frontier "$RECO_NEXT_FRONTIER"
+export RECO_NEXT_BUNDLE_ID=replace_with_refresh_run_id
+python -m recommendation.cli materialize --bundle-version "$RECO_NEXT_BUNDLE_ID"
+```
+
+The optional `schedule` command advances feature cutoffs hourly from a
+verified frontier file; it does not automatically train a model. Training
+uses a bounded, canonical historical JSONL replay dataset and requires
+separate `replay`, `finalize-labels`, `train`, `evaluate`, and
+`activate-model` commands. There is currently no automatic Silver-to-training
+dataset export or periodic retraining. Without an activated model the API
+uses a heuristic. See the
+[recommendation runbook](docs/RECOMMENDATION_RUNBOOK.md) for those commands.
+
+Running Spark ingestion, Spark backfill, Flink, and model training at once has
+not been benchmarked on an 11 GB WSL host. Run heavy stages sequentially
+there; a continuously integrated deployment needs a resource benchmark. To
+ingest new events while Flink remains online, the Oracle relay and Spark
+ingestion jobs must also be running.
 
 ## Inspect the lakehouse
 
@@ -86,6 +205,9 @@ Run these commands from the project root, after activating the conda environment
 | `scripts/init_oracle_payments.sh` | Initialize the Oracle payment schema separately if needed. `run_pipeline.sh` already calls it. |
 | `scripts/reset_kafka.sh` | Recreate the two Kafka topics if a reset is needed. Stop the pipeline and archive the entire `lakehouse/` directory first. |
 | `scripts/reset_oracle.sh` | Delete this project's Oracle catalog, orders, payments, processed-event history, and outbox rows. Stop the producer and pipeline first. The Oracle schema remains in place. |
+| `scripts/setup_recommendation.sh` | Create recommendation PostgreSQL tables and Kafka topics. |
+| `scripts/run_recommendation.sh build\|start-online\|status\|stop-online` | Build and manage the Flink recommendation job, projection consumer, and API. |
+| `scripts/smoke_recommendation.sh` | Run an isolated Delta → PostgreSQL → API/model fixture without touching the existing lakehouse. |
 
 For your own CSV files, place them in `data/` and run:
 
@@ -111,12 +233,8 @@ bash scripts/reset_oracle.sh
 bash scripts/run_pipeline.sh
 ```
 
-## Recommendation extension
-
-Recommendation code is in [`recommendation/`](recommendation/), with the Flink
-job in [`flink-recommendation/`](flink-recommendation/). See the
-[implementation status](docs/RECOMMENDATION_IMPLEMENTATION.md) and
-[runbook](docs/RECOMMENDATION_RUNBOOK.md) for the data flow, setup, and current
-limits. The isolated functional check is `bash scripts/smoke_recommendation.sh`
-after activating the `ecommerce` conda environment and installing
-`requirements-recommendation.txt`.
+The recommendation implementation and scale limits are documented in
+[implementation status](docs/RECOMMENDATION_IMPLEMENTATION.md). To verify the
+wiring without changing existing services or lakehouse data, run
+`bash scripts/smoke_recommendation.sh` after installing the recommendation
+dependencies.
