@@ -2,8 +2,7 @@
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-COMPOSE=deploy/flink/docker-compose.flink.yml
-export ECOMMERCE_DOCKER_NETWORK="${ECOMMERCE_DOCKER_NETWORK:-${ECOMMERCE_COMPOSE_PROJECT:-ecommerce}_default}"
+COMPOSE=(docker compose --profile recommendation)
 STATE="$ROOT/recommendation-state"
 mkdir -p "$STATE" "$ROOT/logs"
 
@@ -21,13 +20,13 @@ case "${1:-}" in
     fi
     bash scripts/fetch_jars.sh
     bash scripts/setup_recommendation.sh
-    docker compose -f "$COMPOSE" up -d flink-jobmanager flink-taskmanager
+    "${COMPOSE[@]}" up -d flink-jobmanager flink-taskmanager
     if [[ ! -s "$STATE/flink-job-id" ]]; then
       restore=()
       if [[ -s "$STATE/savepoint-path" ]]; then
         restore=(-s "$(cat "$STATE/savepoint-path")")
       fi
-      output="$(docker compose -f "$COMPOSE" exec -T flink-jobmanager \
+      output="$("${COMPOSE[@]}" exec -T flink-jobmanager \
         ./bin/flink run -d "${restore[@]}" -c ecommerce.recommendation.RecommendationJob \
         /opt/flink/usrlib/flink-recommendation.jar)"
       echo "$output"
@@ -67,7 +66,7 @@ case "${1:-}" in
     ;;
   stop-online)
     if [[ -s "$STATE/flink-job-id" ]]; then
-      output="$(docker compose -f "$COMPOSE" exec -T flink-jobmanager \
+      output="$("${COMPOSE[@]}" exec -T flink-jobmanager \
         ./bin/flink stop --savepointPath file:///opt/flink/state/savepoints \
         "$(cat "$STATE/flink-job-id")")"
       echo "$output"

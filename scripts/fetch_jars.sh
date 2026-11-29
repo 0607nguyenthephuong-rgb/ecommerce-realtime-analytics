@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download the Flink connectors used by the fast path.
-# Mount points in deploy/flink/docker-compose.flink.yml use these exact names.
+# Flink mounts in docker-compose.yml use these exact names.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

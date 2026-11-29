@@ -50,15 +50,22 @@ is transactional and clears a model/index that could contain future data.
 
 ## Online stream and API
 
-Install Maven 3.9+ on the WSL host, then:
+Kafka runs in the main Compose stack. Flink JobManager and TaskManager are
+declared there under the `recommendation` profile; Spark jobs use the WSL
+`spark-submit` binary. Install Maven 3.9+ on the WSL host, then:
 
 ```bash
 bash scripts/run_recommendation.sh build
+bash scripts/fetch_jars.sh
+docker compose --profile recommendation up -d flink-jobmanager flink-taskmanager
 bash scripts/run_recommendation.sh start-online
 bash scripts/run_recommendation.sh status
 curl 'http://127.0.0.1:8000/v1/recommendations?user_id=101&limit=20'
 bash scripts/run_recommendation.sh stop-online
 ```
+
+`start-online` also starts the two Compose services if they are stopped.
+The JAR build and connector download must finish before their first start.
 
 `start-online` starts the Flink recommendation job, PostgreSQL projection
 consumer, and API. It uses the same Kafka cluster as the existing pipeline.

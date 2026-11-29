@@ -22,8 +22,9 @@ preflight() {
         echo "Activate the ecommerce env or set PYTHON_BIN=/home/quyen/miniforge3/envs/ecommerce/bin/python" >&2
         exit 1
     fi
-    if ! docker network inspect ecommerce-realtime-analytics_default >/dev/null 2>&1; then
-        echo "ERROR: network ecommerce-realtime-analytics_default not found." >&2
+    local network="${ECOMMERCE_DOCKER_NETWORK:-${ECOMMERCE_COMPOSE_PROJECT:-ecommerce}_default}"
+    if ! docker network inspect "$network" >/dev/null 2>&1; then
+        echo "ERROR: network $network not found." >&2
         echo "Start the main stack first: docker compose up -d postgres kafka oracle" >&2
         exit 1
     fi
@@ -39,13 +40,18 @@ preflight() {
         echo "(a missing JAR makes Docker mount an empty directory over /opt/flink/lib)" >&2
         exit 1
     fi
+    if [[ ! -s flink-recommendation/target/flink-recommendation-1.0.0.jar ]]; then
+        echo "MISSING Flink recommendation JAR; run: bash scripts/run_recommendation.sh build" >&2
+        exit 1
+    fi
 }
 
 case "${1:-status}" in
     backfill)
         echo "== backfill mode: Flink/Grafana/Kafdrop OFF, Spark ON =="
         pkill -f "producer.oracle_producer" || true
-        docker compose -f "$FLINK_COMPOSE" down
+        docker compose --profile recommendation stop flink-jobmanager flink-taskmanager
+        docker compose -f "$FLINK_COMPOSE" stop grafana kafdrop
         docker compose up -d postgres kafka
         free -h | head -2
         echo
@@ -59,9 +65,10 @@ case "${1:-status}" in
         sleep 5
         preflight
         docker compose up -d postgres kafka
-        docker compose -f "$FLINK_COMPOSE" up -d
+        docker compose --profile recommendation up -d flink-jobmanager flink-taskmanager
+        docker compose -f "$FLINK_COMPOSE" up -d grafana kafdrop
         # The image runs as uid 9999 while the named volume is created by root.
-        docker compose -f "$FLINK_COMPOSE" run --rm --user root --entrypoint chown \
+        docker compose --profile recommendation run --rm --user root --entrypoint chown \
             flink-jobmanager -R flink:flink /opt/flink/state
         bash scripts/init_rt_tables.sh
         bash scripts/flink_submit.sh
