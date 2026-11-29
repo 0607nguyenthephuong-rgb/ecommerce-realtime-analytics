@@ -26,6 +26,7 @@ ecommerce/
 ├── data/                 # Local input CSV files (not tracked by Git)
 ├── examples/             # Small sample CSV for a quick run
 ├── ingestion/            # Oracle schema and order/payment processing
+├── notebooks/            # Read-only Bronze, Silver, and Gold inspection
 ├── producer/             # CSV replay and Oracle-to-Kafka outbox relay
 ├── streaming/            # Spark Bronze, Silver, and Gold jobs
 ├── scripts/              # Pipeline, producer, Oracle setup, Kafka reset
@@ -64,6 +65,16 @@ ECOMMERCE_DATA_DIR=examples bash scripts/run_producer.sh --max-events 3 --speed 
 
 By default, the producer reads CSV files from `data/`. Set `ECOMMERCE_DATA_DIR` to another directory to change the source. Pipeline logs appear in `logs/`; Bronze, Silver, Gold, and quarantine tables appear under `lakehouse/`.
 
+## Inspect the lakehouse
+
+Open [`notebooks/inspect_lakehouse.ipynb`](notebooks/inspect_lakehouse.ipynb) in VS Code with the `ecommerce` Python kernel. The notebook reads Bronze as Parquet and Silver/Gold as Delta tables, then shows schemas, row counts, sample records, and Parquet file paths. It does not write to the lakehouse. One-time kernel setup, if needed:
+
+```bash
+conda activate ecommerce
+python -m pip install ipykernel
+python -m ipykernel install --user --name ecommerce --display-name "Python (ecommerce)"
+```
+
 ## Script guide
 
 Run these commands from the project root, after activating the conda environment:
@@ -99,3 +110,13 @@ bash scripts/reset_kafka.sh
 bash scripts/reset_oracle.sh
 bash scripts/run_pipeline.sh
 ```
+
+## Recommendation extension
+
+Recommendation code is in [`recommendation/`](recommendation/), with the Flink
+job in [`flink-recommendation/`](flink-recommendation/). See the
+[implementation status](docs/RECOMMENDATION_IMPLEMENTATION.md) and
+[runbook](docs/RECOMMENDATION_RUNBOOK.md) for the data flow, setup, and current
+limits. The isolated functional check is `bash scripts/smoke_recommendation.sh`
+after activating the `ecommerce` conda environment and installing
+`requirements-recommendation.txt`.

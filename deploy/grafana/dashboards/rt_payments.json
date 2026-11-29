@@ -1,0 +1,174 @@
+{
+  "uid": "rt-payments",
+  "title": "Realtime payments (Flink fast path)",
+  "tags": [
+    "ecommerce",
+    "flink",
+    "realtime"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "2s",
+  "editable": true,
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Payment amount by status (5s windows)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "ecommerce-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS \"time\", status AS \"metric\", SUM(amount_sum) AS \"amount\" FROM rt_payment_minute WHERE $__timeFilter(window_start) GROUP BY 1, 2 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Decline value ratio (last 5 min)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "ecommerce-pg"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(amount_sum) FILTER (WHERE status = 'DECLINED'), 0) / NULLIF(SUM(amount_sum), 0) AS \"ratio\" FROM rt_payment_minute WHERE window_start > now() - interval '5 minutes'"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "p95 latency (emitted_at - producer/kafka ts)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "ecommerce-pg"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 16,
+        "x": 8,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT window_start AS \"time\", percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS \"p95_ms\" FROM v_rt_latency WHERE $__timeFilter(window_start) GROUP BY 1 ORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Realtime fraud alerts (card testing)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "ecommerce-pg"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "detected_at",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT detected_at, user_id, declines, avg_declined_amount, approved_amount, approved_at FROM fraud_alerts ORDER BY approved_at DESC LIMIT 20"
+        }
+      ]
+    }
+  ]
+}

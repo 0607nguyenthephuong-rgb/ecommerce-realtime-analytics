@@ -27,7 +27,11 @@ LAKEHOUSE = Path(
     os.environ.get("ECOMMERCE_LAKEHOUSE_ROOT", PROJECT_ROOT / "lakehouse")
 ).resolve()
 
-BRONZE_PATH = LAKEHOUSE / "bronze" / "ecommerce_events"
+BRONZE_FORMAT = os.environ.get("ECOMMERCE_BRONZE_FORMAT", "parquet").lower()
+BRONZE_PATH = Path(
+    os.environ.get("ECOMMERCE_BRONZE_PATH",
+                   LAKEHOUSE / "bronze" / "ecommerce_events")
+)
 SILVER_PATH = LAKEHOUSE / "silver" / "ecommerce_events_delta"
 QUARANTINE_PATH = LAKEHOUSE / "quarantine" / "ecommerce_events_delta"
 
@@ -61,6 +65,11 @@ EVENT_SCHEMA = StructType([
     StructField("brand", StringType(), True),
     # Spark also coerces legacy JSON numbers to strings before Decimal casting.
     StructField("price", StringType(), True),
+    StructField("source_price", StringType(), True),
+    StructField("checkout_unit_price", StringType(), True),
+    StructField("quantity", IntegerType(), True),
+    StructField("payment_status", StringType(), True),
+    StructField("event_schema_version", IntegerType(), True),
     StructField("user_id", LongType(), True),
     StructField("user_session", StringType(), True),
     StructField("ingestion_time", DoubleType(), True),
@@ -186,6 +195,11 @@ def parse_and_validate(bronze_df):
             F.col("payload.price").cast(DecimalType(18, 2))
         )
         .withColumn("user_id", F.col("payload.user_id"))
+        .withColumn("source_price", F.col("payload.source_price").cast(DecimalType(18, 2)))
+        .withColumn("checkout_unit_price", F.col("payload.checkout_unit_price").cast(DecimalType(18, 2)))
+        .withColumn("quantity", F.col("payload.quantity"))
+        .withColumn("payment_status", F.col("payload.payment_status"))
+        .withColumn("event_schema_version", F.col("payload.event_schema_version"))
         .withColumn(
             "user_session",
             clean_optional_string(F.col("payload.user_session"))
@@ -281,6 +295,11 @@ def valid_events(df):
             "category_code",
             "brand",
             "price",
+            "source_price",
+            "checkout_unit_price",
+            "quantity",
+            "payment_status",
+            "event_schema_version",
             "user_id",
             "user_session",
             "producer_ingestion_unix",
@@ -323,6 +342,17 @@ def invalid_events(df):
 
 def ensure_delta_table(df, path, partition_by=None):
     if (path / "_delta_log").exists():
+        if path == SILVER_PATH:
+            spark = df.sparkSession
+            existing = set(spark.read.format("delta").load(str(path)).columns)
+            additions = [("source_price", "DECIMAL(18,2)"),
+                         ("checkout_unit_price", "DECIMAL(18,2)"),
+                         ("quantity", "INT"), ("payment_status", "STRING"),
+                         ("event_schema_version", "INT")]
+            missing = [(name, kind) for name, kind in additions if name not in existing]
+            if missing:
+                columns = ", ".join(f"{name} {kind}" for name, kind in missing)
+                spark.sql(f"ALTER TABLE delta.`{path}` ADD COLUMNS ({columns})")
         return
 
     if path.exists():
@@ -450,16 +480,17 @@ def main():
     query = None
 
     try:
-        bronze_stream = (
+        reader = (
             spark.readStream
-            .format("parquet")
+            .format(BRONZE_FORMAT)
             .schema(BRONZE_SCHEMA)
-            .option(
+        )
+        if BRONZE_FORMAT == "parquet":
+            reader = reader.option(
                 "maxFilesPerTrigger",
                 args.max_files_per_trigger
             )
-            .load(str(BRONZE_PATH))
-        )
+        bronze_stream = reader.load(str(BRONZE_PATH))
 
         validated = parse_and_validate(bronze_stream)
 

@@ -1,0 +1,70 @@
+schema_version: 1
+clock:
+  timezone: UTC
+  mode: replay
+  daily_window_mode: calendar_days
+session:
+  gap_minutes: 30
+  allowed_lateness_minutes: 5
+  snapshot_interval_seconds: 5
+  recent_items_limit: 20
+eligibility:
+  history_days: 60
+  recent_activity_days: 30
+  min_completed_sessions: 3
+  min_active_days: 3
+  min_session_item_interactions: 20
+profile:
+  history_days: 60
+  half_life_days: 14
+  confidence_prior_sessions: 5.0
+  price_prior_strength: 5.0
+  price_min_purchase_items: 3
+interaction_weights:
+  view: 1.0
+  cart: 3.0
+  purchase: 6.0
+  remove_from_cart: 0.0
+product:
+  windows_days: [1, 7, 30]
+  catalog_active_lookback_days: 90
+covisitation:
+  history_days: 14
+  half_life_days: 7
+  context_items: 10
+  neighbor_top_k: 50
+  min_pair_sessions: 2
+candidates:
+  limit: 200
+  covisitation_budget: 120
+  category_budget: 40
+  brand_budget: 20
+  repeat_budget: 20
+  trending_budget: 50
+  reserved_per_nonempty_source: 10
+  exclude_current_cart: false
+  exclude_purchased_in_current_session: true
+training:
+  label_horizon_hours: 24
+  query_positive_event_positions: [1, 5]
+  max_queries_per_session: 2
+  history_days: 28
+  validation_days: 3
+  test_days: 3
+  max_training_rows: 3000000
+  max_candidates_per_query: 200
+  selection_seed: 20261129
+  early_stopping_rounds: 50
+  n_estimators: 500
+  learning_rate: 0.05
+  num_leaves: 31
+  max_bin: 127
+  histogram_pool_size_mb: 256
+  n_jobs: 4
+resources:
+  reference_query_cap: 5000
+  heavy_job_concurrency: 1
+  spark_shuffle_partitions: 8
+  training_process_budget_mb: 3072
+  minimum_host_headroom_mb: 2048
+  api_workers: 1

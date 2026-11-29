@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+docker compose -p "${ECOMMERCE_COMPOSE_PROJECT:-ecommerce}" up -d postgres kafka
+for _ in $(seq 1 30); do
+  if docker exec ecommerce-postgres pg_isready -U ecommerce -d ecommerce >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+docker exec -i ecommerce-postgres psql -v ON_ERROR_STOP=1 -U ecommerce -d ecommerce \
+  < deploy/postgres/init/02_recommendation_tables.sql
+for topic in ecommerce.reco.session_snapshots ecommerce.reco.closed_sessions \
+             ecommerce.reco.trending_snapshots ecommerce.reco.late_events; do
+  retention=604800000
+  if [[ "$topic" == ecommerce.reco.late_events ]]; then retention=1209600000; fi
+  docker exec kafka /opt/kafka/bin/kafka-topics.sh \
+    --bootstrap-server kafka:19092 --create --if-not-exists \
+    --topic "$topic" --partitions 3 --replication-factor 1 \
+    --config "retention.ms=$retention"
+done

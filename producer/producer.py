@@ -69,7 +69,7 @@ def merge_csv_files(files):
             read_next(index)
 
 
-def build_event(row, event_time, event_id):
+def build_event(row, event_time, event_id, decline_rate=0.0):
     event = {
         "event_id": event_id,
         "event_time": event_time.isoformat(),
@@ -87,11 +87,20 @@ def build_event(row, event_time, event_id):
         event["quantity"] = int(row["quantity"])
     if row.get("payment_outcome") not in (None, ""):
         event["payment_outcome"] = row["payment_outcome"]
+    elif decline_rate > 0 and event["event_type"] == "purchase":
+        # The public dataset has no payment outcome column, so the outcome
+        # is simulated here. Deriving it from the event id keeps a replay
+        # of the same CSV row deterministic and reproducible.
+        bucket = int(event_id[:8], 16) % 10000
+        event["payment_outcome"] = (
+            "declined" if bucket < round(decline_rate * 10000)
+            else "succeeded"
+        )
     return event
 
 
 def replay(files, data_dir, analytics_topic, payments_topic, speed,
-           max_events, log_every):
+           max_events, log_every, decline_rate=0.0):
     counts = {"activity": 0, "paid": 0, "declined": 0, "duplicate": 0}
     first_event_time = None
     replay_start = None
@@ -113,7 +122,7 @@ def replay(files, data_dir, analytics_topic, payments_topic, speed,
 
             event_id = make_event_id(file_path, line_number, data_dir)
             try:
-                event = build_event(row, event_time, event_id)
+                event = build_event(row, event_time, event_id, decline_rate)
                 result = process_event(
                     connection, event, analytics_topic, payments_topic
                 )
@@ -139,9 +148,16 @@ def main():
     parser.add_argument("--speed", type=float, default=600)
     parser.add_argument("--max-events", type=int, default=0)
     parser.add_argument("--log-every", type=int, default=10000)
+    parser.add_argument(
+        "--decline-rate", type=float, default=0.0,
+        help="0..1; share of purchases simulated as declined when the CSV "
+             "has no payment_outcome column (deterministic per event id)",
+    )
     args = parser.parse_args()
     if args.speed <= 0 or args.max_events < 0 or args.log_every <= 0:
         parser.error("speed/log-every must be positive; max-events must be >= 0")
+    if not 0.0 <= args.decline_rate <= 1.0:
+        parser.error("decline-rate must be between 0 and 1")
     if args.analytics_topic == args.payments_topic:
         parser.error("analytics and payments topics must differ")
     data_dir = args.data_dir.resolve()
@@ -150,7 +166,7 @@ def main():
     files = discover_csv_files(data_dir, args.pattern)
     print(f"Streaming CSV -> Oracle at {args.speed}x", flush=True)
     replay(files, data_dir, args.analytics_topic, args.payments_topic,
-           args.speed, args.max_events, args.log_every)
+           args.speed, args.max_events, args.log_every, args.decline_rate)
 
 
 if __name__ == "__main__":

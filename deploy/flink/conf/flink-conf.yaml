@@ -1,0 +1,21 @@
+# Shared by flink-jobmanager and flink-taskmanager (mounted over flink-conf.yaml).
+jobmanager.rpc.address: flink-jobmanager
+
+jobmanager.memory.process.size: 1024m
+taskmanager.memory.process.size: 2048m
+taskmanager.numberOfTaskSlots: 3
+parallelism.default: 1
+
+# Checkpoints and savepoints share one volume so a stopped TaskManager can
+# restore its state when the container comes back.
+state.backend.type: hashmap
+state.checkpoints.dir: file:///opt/flink/state/checkpoints
+state.savepoints.dir: file:///opt/flink/state/savepoints
+execution.checkpointing.interval: 10s
+execution.checkpointing.min-pause: 5s
+execution.checkpointing.timeout: 60s
+execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+
+restart-strategy.type: fixed-delay
+restart-strategy.fixed-delay.attempts: 20
+restart-strategy.fixed-delay.delay: 5s

@@ -41,7 +41,10 @@ services:
       retries: 5
 
   oracle:
-    image: container-registry.oracle.com/database/free:latest
+    # Pinned by digest: Oracle AI Database Free 26ai (RPM 23.26.3, tag
+    # 23.26.0.0 re-spin, pulled 2026-10-25). The digest is immutable, so the
+    # database image cannot change under the pipeline without an edit here.
+    image: container-registry.oracle.com/database/free@sha256:f988b0c04c4c386cd306a2a914c0d7a9702d83acc31b064a28ad8eb6278a8fba
     container_name: ecommerce-oracle
     hostname: oracle
     restart: unless-stopped
