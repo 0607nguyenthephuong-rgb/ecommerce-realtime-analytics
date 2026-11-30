@@ -11,12 +11,14 @@ fi
 
 docker compose up -d oracle
 
-for attempt in {1..60}; do
+# First startup of Oracle Database Free creates the database files and can
+# take longer than five minutes on slower disks, so wait up to ten minutes.
+for attempt in {1..120}; do
     if [[ "$(docker inspect -f '{{.State.Health.Status}}' ecommerce-oracle)" == "healthy" ]]; then
         exec python -c 'from ingestion.oracle_payments import initialize_schema; initialize_schema()'
     fi
     sleep 5
 done
 
-echo "ERROR: Oracle did not become healthy within 5 minutes" >&2
+echo "ERROR: Oracle did not become healthy within 10 minutes" >&2
 exit 1
