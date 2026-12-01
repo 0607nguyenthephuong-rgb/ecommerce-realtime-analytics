@@ -66,6 +66,7 @@ done
 
 mkdir -p \
     "$LOG_DIR" \
+    "$LOG_DIR/spark-events" \
     "$LAKEHOUSE_ROOT/bronze/ecommerce_events"
 
 BRONZE_PID=""
