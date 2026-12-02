@@ -77,7 +77,31 @@ docker compose up -d oracle kafka postgres
 Repeat the `conda activate` and two `PYSPARK_*` exports in each new terminal
 that runs Spark.
 
-### 1. Stream CSV through Oracle, Kafka, and the lakehouse
+### 1. Reserve the first CSV month for offline model training
+
+The earliest CSV month is not sent to Oracle, Kafka, Bronze, Silver, or Gold.
+It becomes the initial training source. Create its bounded canonical JSONL
+dataset, then train/evaluate the first model:
+
+```bash
+bash scripts/prepare_first_month_training.sh
+bash scripts/setup_recommendation.sh
+bash scripts/train_first_month_model.sh
+```
+
+The extractor chooses the file with the earliest event timestamp; with the
+included data that is `2019-Oct.csv`. It keeps whole source sessions and writes
+at most 12,000 events to `data/training/2019-Oct.jsonl`, which stays inside the
+local replay/query limit. Set `RECO_TRAINING_MAX_EVENTS` to raise it, up to
+100,000, after measuring the run. The training script evaluates the model but deliberately
+does not activate it. After reviewing its metrics, rerun with:
+
+```bash
+RECO_ACTIVATE_MODEL=1 RECO_MIN_NDCG_AT_20=0.01 \
+  bash scripts/train_first_month_model.sh
+```
+
+### 2. Stream only later CSV months through Oracle, Kafka, and the lakehouse
 
 In terminal 1, start the Oracle outbox relay and all three Spark streaming
 jobs. Keep this terminal open:
@@ -86,22 +110,33 @@ jobs. Keep this terminal open:
 bash scripts/run_pipeline.sh
 ```
 
-In terminal 2, replay CSV records into Oracle. For a three-row wiring check:
+In terminal 2, replay CSV records into Oracle. `run_producer.sh` automatically
+excludes the same earliest training CSV, so with the included data it starts
+from `2019-Nov.csv`:
 
 ```bash
 conda activate ecommerce
-ECOMMERCE_DATA_DIR=examples bash scripts/run_producer.sh --max-events 3 --speed 1000000
+bash scripts/run_producer.sh --speed 100000
 ```
 
-For your own data, put sorted CSV files in `data/` and run
-`bash scripts/run_producer.sh`; use `--max-events` to limit a test replay.
+For a three-row wiring test using the small `examples/` folder, turn off the
+training-month exclusion because it only contains one file:
+
+```bash
+ECOMMERCE_DATA_DIR=examples ECOMMERCE_EXCLUDE_TRAINING_MONTH=0 \
+  bash scripts/run_producer.sh --max-events 3 --speed 1000000
+```
+
+For your own data, put sorted CSV files in `data/`. Use `--max-events` to
+limit a test replay. Set `ECOMMERCE_EXCLUDE_TRAINING_MONTH=0` only when you
+intentionally want to stream every CSV, including the offline training month.
 Wait for the producer to finish, the Oracle outbox relay to publish its rows,
 and Bronze/Silver/Gold logs to stop reporting new batches. Inspect
 `logs/oracle_outbox.log`, `logs/bronze.log`, `logs/silver.log`, and
 `logs/gold.log`. The sample CSV demonstrates wiring only; it is too small
 for personalized recommendations.
 
-### 2. Build and publish the first recommendation bundle
+### 3. Build and publish the first recommendation bundle
 
 On an 11 GB WSL host, stop terminal 1 with Ctrl+C after Silver catches up so
 the Spark backfill has room. Activate the environment in a new terminal and
@@ -138,7 +173,7 @@ PostgreSQL. The example timestamps are illustrative, not a claim that your
 current Silver table is complete through that time. Avoid reset scripts for
 normal setup.
 
-### 3. Start Flink and the recommendation API
+### 4. Start Flink and the recommendation API
 
 ```bash
 bash scripts/run_recommendation.sh build
@@ -155,7 +190,7 @@ consumer and FastAPI. The Flink UI is at <http://127.0.0.1:8081>. To stop
 the online jobs with a Flink savepoint, run
 `bash scripts/run_recommendation.sh stop-online`.
 
-### 4. Refresh features when more events arrive
+### 5. Refresh features and retrain after each completed stream month
 
 For an additional CSV batch, run the ingestion pipeline and producer again,
 wait until Silver catches up, and choose a later verified cutoff. Then:
@@ -169,14 +204,28 @@ export RECO_NEXT_BUNDLE_ID=replace_with_refresh_run_id
 python -m recommendation.cli materialize --bundle-version "$RECO_NEXT_BUNDLE_ID"
 ```
 
-The optional `schedule` command advances feature cutoffs hourly from a
-verified frontier file; it does not automatically train a model. Training
-uses a bounded, canonical historical JSONL replay dataset and requires
-separate `replay`, `finalize-labels`, `train`, `evaluate`, and
-`activate-model` commands. There is currently no automatic Silver-to-training
-dataset export or periodic retraining. Without an activated model the API
-uses a heuristic. See the
-[recommendation runbook](docs/RECOMMENDATION_RUNBOOK.md) for those commands.
+At the end of each streamed month, run one monthly job after Silver catches
+up. It refreshes features from Silver, rebuilds the neighbor index, publishes
+the bundle, creates a bounded offline dataset from that month's CSV, and
+trains/evaluates a new model:
+
+```bash
+bash scripts/monthly_recommendation_refresh.sh \
+  "$RECO_NEXT_AS_OF" "$RECO_NEXT_FRONTIER" 2019-Nov.csv
+```
+
+Add `--activate-model` only after setting an acceptable metric threshold:
+
+```bash
+RECO_MIN_NDCG_AT_20=0.01 \
+  bash scripts/monthly_recommendation_refresh.sh \
+  "$RECO_NEXT_AS_OF" "$RECO_NEXT_FRONTIER" 2019-Nov.csv --activate-model
+```
+
+The script creates a monthly training source from the CSV itself, so training
+does not need to collect a large Silver table into Python memory. Without an
+activated model, the API uses the heuristic. See the
+[recommendation runbook](docs/RECOMMENDATION_RUNBOOK.md) for CLI details.
 
 Running Spark ingestion, Spark backfill, Flink, and model training at once has
 not been benchmarked on an 11 GB WSL host. Run heavy stages sequentially
@@ -201,7 +250,10 @@ Run these commands from the project root, after activating the conda environment
 | Script | When to run it |
 | --- | --- |
 | `scripts/run_pipeline.sh` | Start the local services, initialize Oracle, and run the outbox relay plus all three Spark jobs. Keep this terminal open; press Ctrl+C to stop the jobs. |
-| `scripts/run_producer.sh` | Replay CSV rows into Oracle while the pipeline is running. It reads `data/*.csv` by default. |
+| `scripts/prepare_first_month_training.sh` | Create canonical offline events from the earliest source month; this CSV remains outside the stream. |
+| `scripts/train_first_month_model.sh` | Replay, label, train and evaluate the first LightGBM model. Set `RECO_ACTIVATE_MODEL=1` to activate after review. |
+| `scripts/run_producer.sh` | Replay later CSV rows into Oracle while the pipeline is running. It excludes the earliest source month by default. |
+| `scripts/monthly_recommendation_refresh.sh` | Refresh/publish features and retrain from a completed streamed CSV month. |
 | `scripts/init_oracle_payments.sh` | Initialize the Oracle payment schema separately if needed. `run_pipeline.sh` already calls it. |
 | `scripts/reset_kafka.sh` | Recreate the two Kafka topics if a reset is needed. Stop the pipeline and archive the entire `lakehouse/` directory first. |
 | `scripts/reset_oracle.sh` | Delete this project's Oracle catalog, orders, payments, processed-event history, and outbox rows. Stop the producer and pipeline first. The Oracle schema remains in place. |

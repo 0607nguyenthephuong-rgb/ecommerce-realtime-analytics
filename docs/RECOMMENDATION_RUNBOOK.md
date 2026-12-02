@@ -16,16 +16,43 @@ and row count. Choose a business cutoff covered by the ingested Silver data.
 The `--source-frontier` value is an operator assertion that all input through
 that event time has arrived; `max(event_time)` alone does not prove coverage.
 
+## Offline first month and later streaming months
+
+The source CSV with the earliest event timestamp is the offline training month.
+It is not written to Oracle or Kafka. Build its bounded canonical dataset and
+train the initial model before starting the stream:
+
+```bash
+bash scripts/prepare_first_month_training.sh
+bash scripts/setup_recommendation.sh
+bash scripts/train_first_month_model.sh
+```
+
+The output is under `data/training/`; the session-preserving sampler selects
+at most 12,000 events, below the local replay/query limit. Set
+`RECO_TRAINING_MAX_EVENTS` to raise it, up to 100,000, after measuring the
+run. Review the printed
+evaluation. To activate a model only when it reaches a minimum quality bar:
+
+```bash
+RECO_ACTIVATE_MODEL=1 RECO_MIN_NDCG_AT_20=0.01 \
+  bash scripts/train_first_month_model.sh
+```
+
+`scripts/run_producer.sh` excludes that earliest CSV by default, so it streams
+only subsequent months. Set `ECOMMERCE_EXCLUDE_TRAINING_MONTH=0` only for an
+intentional full replay.
+
 ## Bootstrap and publish
 
 ```bash
 bash scripts/setup_recommendation.sh
 python -m recommendation.cli backfill --config configs/recommendation.yaml \
-  --as-of 2019-10-08T00:00:00Z --source-frontier 2019-10-09T00:00:00Z --dry-run
+  --as-of 2019-11-08T00:00:00Z --source-frontier 2019-11-09T00:00:00Z --dry-run
 python -m recommendation.cli backfill --config configs/recommendation.yaml \
-  --as-of 2019-10-08T00:00:00Z --source-frontier 2019-10-09T00:00:00Z
+  --as-of 2019-11-08T00:00:00Z --source-frontier 2019-11-09T00:00:00Z
 python -m recommendation.cli build-index --config configs/recommendation.yaml \
-  --as-of 2019-10-08T00:00:00Z
+  --as-of 2019-11-08T00:00:00Z
 python -m recommendation.cli materialize --config configs/recommendation.yaml \
   --bundle-version BUNDLE_FROM_BACKFILL --index-version INDEX_FROM_BUILD
 ```
@@ -36,7 +63,7 @@ does not yet have it. A refresh must start from a successfully pinned bundle.
 
 ```bash
 python -m recommendation.cli refresh --config configs/recommendation.yaml \
-  --as-of 2019-10-08T01:00:00Z --source-frontier 2019-10-09T00:00:00Z
+  --as-of 2019-11-08T01:00:00Z --source-frontier 2019-11-09T00:00:00Z
 python -m recommendation.cli materialize --config configs/recommendation.yaml \
   --bundle-version NEW_BUNDLE
 ```
@@ -102,6 +129,19 @@ The current incremental refresh still rewrites derived bundle tables and can
 take longer than an hour on large data; measure it before leaving the
 scheduler unattended.
 
+After each later month has finished streaming and Silver coverage is verified,
+use the monthly command. It refreshes/publishes features and trains/evaluates
+from the completed CSV month:
+
+```bash
+bash scripts/monthly_recommendation_refresh.sh \
+  2019-12-01T00:00:00Z 2019-12-01T00:00:00Z 2019-Nov.csv
+```
+
+Pass `--activate-model` and set `RECO_MIN_NDCG_AT_20` only when automatic
+activation is intended. The command needs the completed CSV's timestamp range
+to include at least the configured 24-hour label horizon.
+
 Once the API is serving, run `bash scripts/benchmark_recommendation.sh 101 100`
 to record a single-client p50/p95/p99 probe in `logs/reco_benchmark.json`.
 This does not replace the full ingest, state, batch, memory, and quality
@@ -110,8 +150,9 @@ benchmark required by the specification.
 ## Bounded replay and model lifecycle
 
 The reference replay takes canonical `Event` JSONL (`category_key` and
-`brand_key` fields), at most 100,000 events. The input must include purchase
-events through the verified label horizon:
+`brand_key` fields), at most 100,000 events. The monthly scripts create this
+input from one CSV. The input must include purchase events through the
+verified label horizon:
 
 ```bash
 python -m recommendation.cli replay --config configs/recommendation.yaml \
