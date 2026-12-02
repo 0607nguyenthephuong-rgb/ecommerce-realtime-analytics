@@ -275,7 +275,7 @@ def parser():
             command.add_argument("--index-version")
         if name in ("materialize", "project-stream", "schedule", "activate-model", "refresh"):
             command.add_argument("--postgres-dsn", default=os.environ.get("RECO_POSTGRES_DSN",
-                "postgresql://ecommerce:ecommerce_dev_password@localhost:5432/ecommerce"))
+                "postgresql://ecommerce:ecommerce_dev_password@localhost:5433/ecommerce"))
         if name == "project-stream":
             command.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
         if name == "serve":

@@ -19,7 +19,7 @@ LOG = logging.getLogger(__name__)
 
 
 CONFIG = load_config(os.environ.get("RECO_CONFIG", DEFAULT_CONFIG))
-DSN = os.environ.get("RECO_POSTGRES_DSN", "postgresql://ecommerce:ecommerce_dev_password@localhost:5432/ecommerce")
+DSN = os.environ.get("RECO_POSTGRES_DSN", "postgresql://ecommerce:ecommerce_dev_password@localhost:5433/ecommerce")
 pool = ConnectionPool(DSN, min_size=0, max_size=4, open=False)
 app = FastAPI(title="Ecommerce Recommendation")
 _loaded_model = None

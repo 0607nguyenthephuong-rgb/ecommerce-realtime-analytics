@@ -31,7 +31,9 @@ services:
       POSTGRES_PASSWORD: ecommerce_dev_password
       POSTGRES_DB: ecommerce
     ports:
-      - "127.0.0.1:5432:5432"
+      # WSL commonly has a host PostgreSQL on 5432. The project database uses
+      # 5433 on the host; containers continue to use postgres:5432.
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

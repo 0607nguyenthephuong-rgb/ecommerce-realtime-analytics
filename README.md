@@ -74,6 +74,10 @@ export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
 docker compose up -d oracle kafka postgres
 ```
 
+PostgreSQL is exposed to the WSL host on `127.0.0.1:5433`; Docker services
+use `postgres:5432` internally. This avoids a collision with a local host
+PostgreSQL that commonly occupies port 5432.
+
 Repeat the `conda activate` and two `PYSPARK_*` exports in each new terminal
 that runs Spark.
 
