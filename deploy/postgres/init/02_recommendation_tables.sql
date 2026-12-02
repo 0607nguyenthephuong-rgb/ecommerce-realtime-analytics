@@ -16,6 +16,20 @@ CREATE TABLE IF NOT EXISTS reco_rt_session (
   source_offsets jsonb NOT NULL DEFAULT '{}'::jsonb,
   published_at timestamptz NOT NULL DEFAULT now()
 );
+-- API-owned idempotency ledger for the lightweight online serving mode.
+-- It is deliberately independent of Flink checkpoints.
+CREATE TABLE IF NOT EXISTS reco_online_event (
+  event_id text PRIMARY KEY, user_id bigint NOT NULL,
+  event_time timestamptz NOT NULL, payload jsonb NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_reco_online_event_user_time
+  ON reco_online_event(user_id, event_time DESC);
+CREATE TABLE IF NOT EXISTS reco_online_recommendation (
+  event_id text PRIMARY KEY REFERENCES reco_online_event(event_id),
+  user_id bigint NOT NULL, payload jsonb NOT NULL,
+  generated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS reco_rt_trending (
   scope_type text NOT NULL, scope_key text NOT NULL,
   product_id bigint NOT NULL, rank integer NOT NULL, score double precision NOT NULL,

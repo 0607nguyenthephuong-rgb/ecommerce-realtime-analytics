@@ -17,6 +17,8 @@ eligibility:
 profile:
   history_days: 60
   half_life_days: 14
+  minimum_decayed_evidence: 2.0
+  minimum_profile_age_days: 7
   confidence_prior_sessions: 5.0
   price_prior_strength: 5.0
   price_min_purchase_items: 3

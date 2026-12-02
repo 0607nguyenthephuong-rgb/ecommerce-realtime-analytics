@@ -21,6 +21,9 @@ SILVER_TRIGGER_SECONDS="${ECOMMERCE_SILVER_TRIGGER_SECONDS:-20}"
 GOLD_TRIGGER_SECONDS="${ECOMMERCE_GOLD_TRIGGER_SECONDS:-30}"
 SPARK_MASTER="${ECOMMERCE_SPARK_MASTER:-local[1]}"
 SPARK_DRIVER_MEMORY="${ECOMMERCE_SPARK_DRIVER_MEMORY:-1g}"
+# The legacy Oracle path is kept available, but the default online path can
+# publish client events directly to Kafka.  Set by run_online_pipeline.sh.
+DIRECT_KAFKA="${ECOMMERCE_DIRECT_KAFKA:-0}"
 
 # Bronze writes Parquet by default; setting ECOMMERCE_BRONZE_FORMAT=delta
 # switches the raw layer to Delta and needs the Delta package on the classpath.
@@ -56,9 +59,15 @@ if [[ "$TOPIC" == "$PAYMENTS_TOPIC" ]]; then
 fi
 
 docker compose up -d kafka
-bash scripts/init_oracle_payments.sh
+if [[ "$DIRECT_KAFKA" != "1" ]]; then
+    bash scripts/init_oracle_payments.sh
+fi
 
-for topic in "$TOPIC" "$PAYMENTS_TOPIC"; do
+TOPICS=("$TOPIC")
+if [[ "$DIRECT_KAFKA" != "1" ]]; then
+    TOPICS+=("$PAYMENTS_TOPIC")
+fi
+for topic in "${TOPICS[@]}"; do
     docker exec kafka /opt/kafka/bin/kafka-topics.sh \
         --bootstrap-server kafka:19092 --create --if-not-exists \
         --topic "$topic" --partitions 3 --replication-factor 1
@@ -82,7 +91,11 @@ stop_jobs() {
     trap - EXIT INT TERM
 
     echo
-    echo "Stopping Oracle outbox, Bronze, Silver and Gold..."
+    if [[ "$DIRECT_KAFKA" == "1" ]]; then
+        echo "Stopping Bronze, Silver and Gold..."
+    else
+        echo "Stopping Oracle outbox, Bronze, Silver and Gold..."
+    fi
 
     for pid in "$BRONZE_PID" "$SILVER_PID" "$GOLD_PID" "$ORACLE_OUTBOX_PID"; do
         if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
@@ -160,16 +173,17 @@ spark-submit \
 
 GOLD_PID=$!
 
-# =====================================================
-# Committed Oracle outbox relay
-# =====================================================
-
-echo "Starting Oracle Outbox Relay..."
-python -m producer.oracle_producer \
-    --bootstrap-servers "$BOOTSTRAP" \
-    --batch-size "${ECOMMERCE_OUTBOX_BATCH_SIZE:-5000}" \
-    > "$LOG_DIR/oracle_outbox.log" 2>&1 &
-ORACLE_OUTBOX_PID=$!
+if [[ "$DIRECT_KAFKA" != "1" ]]; then
+    # =====================================================
+    # Committed Oracle outbox relay (legacy payments path)
+    # =====================================================
+    echo "Starting Oracle Outbox Relay..."
+    python -m producer.oracle_producer \
+        --bootstrap-servers "$BOOTSTRAP" \
+        --batch-size "${ECOMMERCE_OUTBOX_BATCH_SIZE:-5000}" \
+        > "$LOG_DIR/oracle_outbox.log" 2>&1 &
+    ORACLE_OUTBOX_PID=$!
+fi
 
 echo
 echo "========================================="
@@ -178,19 +192,29 @@ echo "========================================="
 echo "Bronze PID: $BRONZE_PID"
 echo "Silver PID: $SILVER_PID"
 echo "Gold PID: $GOLD_PID"
-echo "Oracle Outbox PID: $ORACLE_OUTBOX_PID"
+if [[ "$DIRECT_KAFKA" == "1" ]]; then
+    echo "Input: direct Kafka events (Oracle is not started)"
+else
+    echo "Oracle Outbox PID: $ORACLE_OUTBOX_PID"
+fi
 echo
 echo "Bronze log: $LOG_DIR/bronze.log"
 echo "Silver log: $LOG_DIR/silver.log"
 echo "Gold log: $LOG_DIR/gold.log"
-echo "Oracle outbox log: $LOG_DIR/oracle_outbox.log"
+if [[ "$DIRECT_KAFKA" != "1" ]]; then
+    echo "Oracle outbox log: $LOG_DIR/oracle_outbox.log"
+fi
 echo
 echo "Press Ctrl+C to stop all jobs."
 echo "========================================="
 
 # If any job exits, stop the remaining jobs.
+PIPELINE_PIDS=("$BRONZE_PID" "$SILVER_PID" "$GOLD_PID")
+if [[ -n "$ORACLE_OUTBOX_PID" ]]; then
+    PIPELINE_PIDS+=("$ORACLE_OUTBOX_PID")
+fi
 set +e
-wait -n "$BRONZE_PID" "$SILVER_PID" "$GOLD_PID" "$ORACLE_OUTBOX_PID"
+wait -n "${PIPELINE_PIDS[@]}"
 STATUS=$?
 set -e
 

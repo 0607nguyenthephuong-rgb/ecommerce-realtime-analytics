@@ -1,37 +1,34 @@
 # Ecommerce Realtime Analytics
 
-A local ecommerce pipeline that replays CSV events into Oracle, processes simulated orders and payments, and streams committed results through Kafka and Spark into a lakehouse.
+A local ecommerce recommendation system with Kafka event streaming. The
+default path trains once from historical CSV data, then predicts again for a
+user after every new streamed event.
 
 ## Data flow
 
 ```text
-CSV files
-   │  replayed in event-time order
-   ▼
-Oracle ── orders, payment results, transactional outbox
-   │
-   └── outbox relay ──► Kafka (one broker)
-                         ├── ecommerce.events.replay ──► Bronze ──► Silver ──► Gold analytics
-                         │               │                        │
-                         │               │                        └── Spark recommendation bundle/index
-                         │               │                             └── PostgreSQL serving tables
-                         │               └── Flink session/trending ──► recommendation topics
-                         │                                               └── PostgreSQL projection
-                         └── ecommerce.payments ──► declined payments
+Historical first-month CSV
+  └── offline trainer ──► LightGBM model + product catalogue + long-term profiles
+                                      │                         │
+                                      ▼                         ▼
+                                  PostgreSQL serving tables
 
-PostgreSQL ──► candidate retrieval + LightGBM or heuristic ──► FastAPI
+Website API / later-month CSV ──► Kafka: ecommerce.events.replay
+                                      │
+                                      ▼
+                         lightweight recommendation worker
+                           ├── update short-term user session
+                           ├── retrieve candidates
+                           ├── score with the trained model
+                           └── save one recommendation result per event
+                                      │
+                                      ▼
+                                PostgreSQL → API response
 ```
 
-The CSV producer sends events directly to Oracle. Oracle records orders and simulated payment outcomes, then stores publishable events in an outbox in the same transaction. The relay sends committed outbox events to Kafka. Successful purchases and shopping activity feed the analytics topic; declined payments use the payments topic.
-
-Spark reads the analytics topic into **Bronze** (raw Parquet), validates and deduplicates records in **Silver** (Delta), and aggregates daily product metrics in **Gold** (Delta). Invalid records are written to a quarantine Delta table. Payment processing is a simulation; no external payment gateway is involved.
-
-Recommendation has its own feature output under `lakehouse/gold_ml/`. A Spark
-backfill builds historical user and product features from a pinned Silver
-version. Flink consumes the same Kafka analytics topic for current sessions
-and trending. PostgreSQL holds the published feature bundle and live
-projections used by the API. Gold analytics and recommendation features serve
-different purposes.
+`purchase` is a behavioural signal in this project, not a real payment
+authorization. A client retry must reuse the same `event_id`; the worker keeps
+an idempotency ledger so the same event does not update the session twice.
 
 ## Project structure
 
@@ -39,9 +36,9 @@ different purposes.
 ecommerce/
 ├── data/                 # Local input CSV files (not tracked by Git)
 ├── examples/             # Small sample CSV for a quick run
-├── ingestion/            # Oracle schema and order/payment processing
+├── ingestion/            # Optional legacy Oracle payment simulation
 ├── notebooks/            # Read-only Bronze, Silver, and Gold inspection
-├── producer/             # CSV replay and Oracle-to-Kafka outbox relay
+├── producer/             # Legacy Oracle CSV replay and outbox relay
 ├── streaming/            # Spark Bronze, Silver, and Gold jobs
 ├── recommendation/       # Feature batches, retrieval, training, API
 ├── flink-recommendation/ # Flink session and trending job
@@ -51,14 +48,242 @@ ecommerce/
 ├── tests/                # Pipeline and payment checks
 ├── lakehouse/            # Generated tables and streaming checkpoints
 ├── logs/                 # Generated job logs
-├── docker-compose.yml    # Oracle, Kafka, PostgreSQL, optional Flink profile
+├── docker-compose.yml    # Kafka, PostgreSQL, optional Oracle and Flink profile
 ├── requirements.txt      # Pipeline Python dependencies
 └── requirements-recommendation.txt # Recommendation Python dependencies
 ```
 
 The `lakehouse/` and `logs/` directories are created at runtime and are not tracked by Git.
 
-## Run the full pipeline
+## Simple online recommendation (recommended)
+
+This is the smallest useful path. It does not start Oracle, Spark, or Flink.
+The first command trains the model and builds the initial product/candidate
+catalogue from the first CSV month. The second command runs one API process.
+
+```bash
+conda activate ecommerce
+python -m pip install -r requirements.txt -r requirements-recommendation.txt
+bash scripts/train_simple_recommendation.sh
+bash scripts/run_simple_recommendation.sh
+```
+
+For each browser event, call one endpoint. Its response includes the new
+recommendations immediately:
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/events \
+  -H 'content-type: application/json' \
+  -d '{"event_id":"browser-0001","user_id":101,"product_id":123,"event_type":"view","price":"99.90"}'
+```
+
+Kafka is the input stream. Its lightweight recommendation worker consumes each
+event, updates that user's short session in PostgreSQL, runs inference, and
+stores the result by `event_id`. The API waits up to two seconds for that
+result before replying; if the worker is busy it returns `result_url`, which
+the client can poll. The model is not retrained per event. Use the larger
+Spark/Flink flow below only when you want lakehouse analytics or the advanced
+streaming implementation.
+
+## How the recommendation system works
+
+### 1. Offline training and serving bootstrap
+
+The earliest CSV month is reserved as historical data. With the supplied data,
+this is `2019-Oct.csv`. `train_simple_recommendation.sh` converts it to a
+bounded canonical JSONL file, creates session-based ranking examples, trains a
+LightGBM ranker, evaluates it, and activates it when NDCG@20 meets the
+configured threshold. It then bootstraps the serving database without Spark:
+
+| Serving data | How it is built from the first-month CSV | PostgreSQL table |
+| --- | --- | --- |
+| Product catalogue | Latest price and observed active products | `reco_product` |
+| Popular items | Weighted views, carts, and purchases | `reco_bundle_trending` |
+| Item neighbours | Products co-occurring in source sessions | `reco_item_neighbors` |
+| Category / brand candidates | Popular products per category or brand | `reco_category_candidates`, `reco_brand_candidates` |
+| Long-term user profile | Historical category/brand affinity, active days, sessions, purchase evidence | `reco_user_profile` |
+| Model pointer | Active model, catalogue, and neighbour-index versions | `reco_control` |
+
+The model does not choose products from the full catalogue. First, candidate
+retrieval gathers related items from the user’s recent items, category/brand
+affinity, repeat behaviour, and trending items. Then the model ranks those
+candidates with product features, the long-term profile, and the current
+session features.
+
+### 2. Long-term profile versus session profile
+
+The long-term profile is stable historical knowledge built from the training
+month. It records preferences such as category and brand affinity, interaction
+evidence, active days, completed sessions, and purchase statistics. It is used
+for personalisation even if the user has no current session.
+
+The short-term session is changed on every streamed event. It contains recent
+positive products, cart contents, products purchased during the session,
+event counts, elapsed session time, and category/brand affinity. A new session
+starts after 30 minutes without an event. It is stored in `reco_rt_session`.
+
+### Long-term decay and profile deletion
+
+Long-term preferences must not make a user look permanently interested in a
+category they viewed months ago. Before a new event is added, historical
+evidence is decayed exponentially:
+
+```text
+decayed_evidence(t) = previous_evidence × 0.5^(elapsed_days / half_life_days)
+new_evidence        = decayed_evidence(t) + event_weight
+```
+
+Event weights are `view=1`, `cart=3`, `purchase=6`, and
+`remove_from_cart=0`. Category and brand preference mass use the same decay
+before the new event weight is added and normalised. The default values in
+`configs/recommendation.yaml` are deliberately conservative:
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `profile.half_life_days` | 14 | Evidence halves every 14 days without activity. |
+| `profile.history_days` | 60 | An inactive profile expires after 60 days. |
+| `profile.minimum_decayed_evidence` | 2.0 | A mature profile below this evidence floor is deleted. |
+| `profile.minimum_profile_age_days` | 7 | Grace period so a new user can collect several events. |
+
+The worker runs cleanup every 100 consumed events. It deletes a profile when
+it is past its expiry or, after the grace period, its calculated decayed
+evidence falls under the configured floor. A later event creates a fresh
+profile again.
+
+### 3. What happens for every Kafka event
+
+```text
+Kafka event (view/cart/remove_from_cart/purchase)
+  → insert event_id into reco_online_event; duplicates become no-ops
+  → update reco_rt_session for that user
+  → retrieve candidates from PostgreSQL
+  → build model features from session + long-term profile + product data
+  → LightGBM predict and rank candidates
+  → save JSON result in reco_online_recommendation
+  → API returns it for that event_id
+```
+
+`reco_online_recommendation` is the answer table: one row per event and a JSON
+payload containing the selected products, scores, model version, and serving
+metadata. Kafka remains the durable input stream; PostgreSQL is the serving
+store.
+
+### 4. Simple-mode processes
+
+`run_simple_recommendation.sh` starts exactly these processes:
+
+```text
+Kafka container                 event transport
+PostgreSQL container            profiles, sessions, and results
+recommendation.online_consumer  Kafka → session update → prediction
+FastAPI                         accepts events and exposes results
+```
+
+Oracle, Spark, and Flink are not started in this mode.
+
+## Run the full simple streaming flow
+
+Run all commands from the repository root with the `ecommerce` conda
+environment active.
+
+### One-time setup and training
+
+```bash
+cd /mnt/c/Users/thaip/Desktop/ecommerce
+conda activate ecommerce
+
+# Only needed once for this environment.
+python -m pip install -r requirements.txt -r requirements-recommendation.txt
+
+# Uses the earliest CSV month only; it also starts Kafka/PostgreSQL as needed.
+bash scripts/train_simple_recommendation.sh
+```
+
+The training command prints model evaluation and creates the initial serving
+catalogue. Do not send the first month to the online stream: it is the training
+baseline.
+
+### Start the stream consumer and API
+
+```bash
+bash scripts/run_simple_recommendation.sh
+```
+
+Verify that both API and worker are alive:
+
+```bash
+curl http://127.0.0.1:8000/health/live
+tail -f logs/reco_simple_worker.log
+```
+
+Stop both local serving processes when needed:
+
+```bash
+bash scripts/run_simple_recommendation.sh stop
+```
+
+### Stream later CSV months into Kafka
+
+Open a second terminal:
+
+```bash
+cd /mnt/c/Users/thaip/Desktop/ecommerce
+conda activate ecommerce
+
+# The earliest training month is excluded automatically.
+bash scripts/run_online_producer.sh --speed 100
+```
+
+Every CSV row is now a Kafka event and is predicted independently by the
+worker. `--speed 100` is easier to observe; use a larger value when testing
+throughput. This command is a simulator. A real website sends the same event
+shape to the API instead.
+
+### Send a real-time event and receive its recommendation
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/events \
+  -H 'content-type: application/json' \
+  -d '{
+    "event_id":"user-101-view-001",
+    "user_id":101,
+    "product_id":5812128,
+    "event_type":"view",
+    "price":"4.73",
+    "user_session":"browser-session-01"
+  }'
+```
+
+The API waits up to two seconds for the Kafka worker. Usually it returns
+`status: processed` and a `recommendations.items` array. If it returns
+`status: accepted`, poll the supplied URL:
+
+```bash
+curl http://127.0.0.1:8000/v1/events/user-101-view-001/recommendations
+```
+
+The interactive version of the same API is at <http://127.0.0.1:8000/docs>.
+
+### Inspect stored events, sessions, and predictions
+
+```bash
+docker exec -it ecommerce-postgres psql -U ecommerce -d ecommerce
+```
+
+```sql
+SELECT event_id, user_id, generated_at, payload->'items' AS recommended_items
+FROM reco_online_recommendation
+ORDER BY generated_at DESC
+LIMIT 20;
+
+SELECT user_id, last_event_time, payload->'recent_items' AS recent_items,
+       payload->'current_cart' AS current_cart
+FROM reco_rt_session
+ORDER BY last_event_time DESC
+LIMIT 20;
+```
+
+## Full analytics pipeline (optional)
 
 Use WSL or Linux with Docker Compose, Java for local Spark, Spark 3.5.8
 (`spark-submit` on `PATH`), Maven 3.9+, and the `ecommerce` conda environment.
@@ -71,7 +296,7 @@ conda activate ecommerce
 python -m pip install -r requirements.txt -r requirements-recommendation.txt
 export PYSPARK_PYTHON="$CONDA_PREFIX/bin/python"
 export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
-docker compose up -d oracle kafka postgres
+docker compose up -d kafka postgres
 ```
 
 PostgreSQL is exposed to the WSL host on `127.0.0.1:5433`; Docker services
@@ -83,7 +308,7 @@ that runs Spark.
 
 ### 1. Reserve the first CSV month for offline model training
 
-The earliest CSV month is not sent to Oracle, Kafka, Bronze, Silver, or Gold.
+The earliest CSV month is not sent to Kafka, Bronze, Silver, or Gold.
 It becomes the initial training source. Create its bounded canonical JSONL
 dataset, then train/evaluate the first model:
 
@@ -105,22 +330,24 @@ RECO_ACTIVATE_MODEL=1 RECO_MIN_NDCG_AT_20=0.01 \
   bash scripts/train_first_month_model.sh
 ```
 
-### 2. Stream only later CSV months through Oracle, Kafka, and the lakehouse
+### 2. Start continuous online ingestion (no Oracle)
 
-In terminal 1, start the Oracle outbox relay and all three Spark streaming
-jobs. Keep this terminal open:
+In terminal 1, start the three Spark streaming jobs. It starts Kafka, stops an
+optional running Oracle container (its data volume is preserved), and does not
+run the outbox relay. Keep this terminal open:
 
 ```bash
-bash scripts/run_pipeline.sh
+bash scripts/run_online_pipeline.sh
 ```
 
-In terminal 2, replay CSV records into Oracle. `run_producer.sh` automatically
-excludes the same earliest training CSV, so with the included data it starts
-from `2019-Nov.csv`:
+In production, the web or mobile backend posts each interaction to the API
+after step 4. For a local demo, terminal 2 replays later CSV months directly
+to Kafka. `run_online_producer.sh` excludes the same earliest training CSV, so
+with the included data it starts from `2019-Nov.csv`:
 
 ```bash
 conda activate ecommerce
-bash scripts/run_producer.sh --speed 100000
+bash scripts/run_online_producer.sh --speed 100000
 ```
 
 For a three-row wiring test using the small `examples/` folder, turn off the
@@ -128,17 +355,16 @@ training-month exclusion because it only contains one file:
 
 ```bash
 ECOMMERCE_DATA_DIR=examples ECOMMERCE_EXCLUDE_TRAINING_MONTH=0 \
-  bash scripts/run_producer.sh --max-events 3 --speed 1000000
+  bash scripts/run_online_producer.sh --max-events 3 --speed 1000000
 ```
 
 For your own data, put sorted CSV files in `data/`. Use `--max-events` to
 limit a test replay. Set `ECOMMERCE_EXCLUDE_TRAINING_MONTH=0` only when you
 intentionally want to stream every CSV, including the offline training month.
-Wait for the producer to finish, the Oracle outbox relay to publish its rows,
-and Bronze/Silver/Gold logs to stop reporting new batches. Inspect
-`logs/oracle_outbox.log`, `logs/bronze.log`, `logs/silver.log`, and
-`logs/gold.log`. The sample CSV demonstrates wiring only; it is too small
-for personalized recommendations.
+Wait for the simulator to finish and for Bronze/Silver/Gold logs to stop
+reporting new batches. Inspect `logs/bronze.log`, `logs/silver.log`, and
+`logs/gold.log`. The sample CSV demonstrates wiring only; it is too small for
+personalized recommendations.
 
 ### 3. Build and publish the first recommendation bundle
 
@@ -184,8 +410,16 @@ bash scripts/run_recommendation.sh build
 bash scripts/run_recommendation.sh start-online
 bash scripts/run_recommendation.sh status
 curl http://127.0.0.1:8000/health/ready
+curl -X POST http://127.0.0.1:8000/v1/events \
+  -H 'content-type: application/json' \
+  -d '{"event_id":"browser-0001","user_id":101,"product_id":123,"event_type":"view","price":"99.90","user_session":"session-abc"}'
 curl 'http://127.0.0.1:8000/v1/recommendations?user_id=101&limit=20'
 ```
+
+After the Spark backfill in step 3, restart `bash scripts/run_online_pipeline.sh`
+in a separate terminal. Keep it running with the API and Flink job for live
+traffic. The API response is eventually consistent: Flink needs a few seconds
+to consume and project a newly accepted event.
 
 `start-online` downloads Flink connector JARs, creates recommendation Kafka
 topics and PostgreSQL tables, starts Flink via
@@ -231,11 +465,15 @@ does not need to collect a large Silver table into Python memory. Without an
 activated model, the API uses the heuristic. See the
 [recommendation runbook](docs/RECOMMENDATION_RUNBOOK.md) for CLI details.
 
+The event API, Flink, and Spark jobs should remain running while clients are
+active. The initial model is trained once from the offline month; feature
+bundles and models are refreshed after completed months, not per request.
+
 Running Spark ingestion, Spark backfill, Flink, and model training at once has
 not been benchmarked on an 11 GB WSL host. Run heavy stages sequentially
 there; a continuously integrated deployment needs a resource benchmark. To
-ingest new events while Flink remains online, the Oracle relay and Spark
-ingestion jobs must also be running.
+ingest new events while Flink remains online, keep the API and Spark ingestion
+jobs running.
 
 ## Inspect the lakehouse
 
@@ -253,12 +491,14 @@ Run these commands from the project root, after activating the conda environment
 
 | Script | When to run it |
 | --- | --- |
-| `scripts/run_pipeline.sh` | Start the local services, initialize Oracle, and run the outbox relay plus all three Spark jobs. Keep this terminal open; press Ctrl+C to stop the jobs. |
+| `scripts/train_simple_recommendation.sh` | One-time simple setup: train/activate from the first CSV month and bootstrap the serving catalogue/index without Spark. |
+| `scripts/run_simple_recommendation.sh [start\|stop]` | Start or stop Kafka-backed simple recommendation worker and API. |
+| `scripts/run_online_pipeline.sh` | Start direct Kafka → Bronze → Silver → Gold ingestion. This is the normal online path and does not start Oracle. Keep this terminal open; press Ctrl+C to stop the jobs. |
 | `scripts/prepare_first_month_training.sh` | Create canonical offline events from the earliest source month; this CSV remains outside the stream. |
 | `scripts/train_first_month_model.sh` | Replay, label, train and evaluate the first LightGBM model. Set `RECO_ACTIVATE_MODEL=1` to activate after review. |
-| `scripts/run_producer.sh` | Replay later CSV rows into Oracle while the pipeline is running. It excludes the earliest source month by default. |
+| `scripts/run_online_producer.sh` | Replay later CSV rows directly into Kafka for a local online-stream simulation. It excludes the earliest source month by default. |
 | `scripts/monthly_recommendation_refresh.sh` | Refresh/publish features and retrain from a completed streamed CSV month. |
-| `scripts/init_oracle_payments.sh` | Initialize the Oracle payment schema separately if needed. `run_pipeline.sh` already calls it. |
+| `scripts/run_pipeline.sh` and `scripts/run_producer.sh` | Optional legacy Oracle payment/outbox simulation; not required for recommendation. |
 | `scripts/reset_kafka.sh` | Recreate the two Kafka topics if a reset is needed. Stop the pipeline and archive the entire `lakehouse/` directory first. |
 | `scripts/reset_oracle.sh` | Delete this project's Oracle catalog, orders, payments, processed-event history, and outbox rows. Stop the producer and pipeline first. The Oracle schema remains in place. |
 | `scripts/setup_recommendation.sh` | Create recommendation PostgreSQL tables and Kafka topics. |
@@ -268,10 +508,10 @@ Run these commands from the project root, after activating the conda environment
 For your own CSV files, place them in `data/` and run:
 
 ```bash
-bash scripts/run_producer.sh --max-events 1000
+bash scripts/run_online_producer.sh --max-events 1000
 ```
 
-Remove `--max-events` to replay all rows. Use `--speed 60` to replay at 60 times the event-time rate; the default is 600. Replaying the same CSV rows keeps their Oracle event IDs, so it does not create new orders.
+Remove `--max-events` to replay all rows. Use `--speed 60` to replay at 60 times the event-time rate; the default is 600. Replaying the same CSV rows preserves their deterministic event IDs, which lets Silver deduplicate them.
 
 To reset Kafka after archiving the lakehouse, keep Kafka running and execute:
 
@@ -279,14 +519,15 @@ To reset Kafka after archiving the lakehouse, keep Kafka running and execute:
 bash scripts/reset_kafka.sh
 ```
 
-This resets Kafka topics only. Oracle retains its orders and processed-event history, so previously ingested CSV rows remain deduplicated.
+This resets Kafka topics only. It does not reset PostgreSQL recommendation state or the optional Oracle simulation.
 
-For a clean replay of the same CSV, stop the pipeline and producer, archive the entire `lakehouse/` directory, then reset both Kafka and Oracle before starting the pipeline again:
+For a clean direct replay of the same CSV, stop the pipeline and producer,
+archive the entire `lakehouse/` directory, then reset Kafka before starting
+the direct pipeline again:
 
 ```bash
 bash scripts/reset_kafka.sh
-bash scripts/reset_oracle.sh
-bash scripts/run_pipeline.sh
+bash scripts/run_online_pipeline.sh
 ```
 
 The recommendation implementation and scale limits are documented in
