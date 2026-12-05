@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-docker compose -p "${ECOMMERCE_COMPOSE_PROJECT:-ecommerce}" up -d postgres kafka
+docker compose -p "${ECOMMERCE_COMPOSE_PROJECT:-ecommerce-realtime-analytics}" up -d postgres kafka
 for _ in $(seq 1 30); do
   if docker exec ecommerce-postgres pg_isready -U ecommerce -d ecommerce >/dev/null 2>&1; then
     break

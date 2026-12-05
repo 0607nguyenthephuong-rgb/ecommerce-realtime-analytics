@@ -22,7 +22,7 @@ preflight() {
         echo "Activate the ecommerce env or set PYTHON_BIN=/home/quyen/miniforge3/envs/ecommerce/bin/python" >&2
         exit 1
     fi
-    local network="${ECOMMERCE_DOCKER_NETWORK:-${ECOMMERCE_COMPOSE_PROJECT:-ecommerce}_default}"
+    local network="${ECOMMERCE_DOCKER_NETWORK:-${ECOMMERCE_COMPOSE_PROJECT:-ecommerce-realtime-analytics}_default}"
     if ! docker network inspect "$network" >/dev/null 2>&1; then
         echo "ERROR: network $network not found." >&2
         echo "Start the main stack first: docker compose up -d postgres kafka oracle" >&2
