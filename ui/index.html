@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ecommerce Realtime</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#6b7280;--ok:#16a34a;--bad:#dc2626;--bd:#e5e7eb}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--tx:#e6e8eb;--mut:#9aa3af;--bd:#2a2f38}}
+body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 24px}
+h1{font-size:18px;margin:0}.mut{color:var(--mut)}
+main{padding:0 24px 24px;display:grid;gap:16px;grid-template-columns:repeat(4,1fr)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px}
+.big{font-size:28px;font-weight:600}.wide{grid-column:span 4}.half{grid-column:span 2}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd)}
+select{background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:4px}
+@media(max-width:800px){main{grid-template-columns:1fr 1fr}.wide,.half{grid-column:span 2}}
+</style></head><body>
+<header><h1>Ecommerce Realtime — Flink fast path</h1>
+<div><select id="win"><option value="5">5 phút</option><option value="15" selected>15 phút</option><option value="60">60 phút</option></select>
+<span class="mut" id="upd"></span></div></header>
+<main>
+<div class="card"><div class="mut">Giao dịch thành công</div><div class="big" id="ok">–</div></div>
+<div class="card"><div class="mut">Bị từ chối</div><div class="big" id="bad">–</div></div>
+<div class="card"><div class="mut">Doanh thu</div><div class="big" id="rev">–</div></div>
+<div class="card"><div class="mut">Độ trễ TB / Max</div><div class="big" id="lat">–</div></div>
+<div class="card wide"><div class="mut">Giao dịch theo cửa sổ 5 giây</div><svg id="chart" viewBox="0 0 900 200" width="100%" height="200"></svg></div>
+<div class="card wide"><div class="mut" style="margin-bottom:8px">Cảnh báo card-testing (Flink CEP)</div>
+<table><thead><tr><th>User</th><th>Từ chối đầu tiên</th><th>Duyệt lúc</th><th>Số lần từ chối</th><th>TB tiền từ chối</th><th>Tiền duyệt</th></tr></thead><tbody id="al"></tbody></table></div>
+</main>
+<script>
+const $=id=>document.getElementById(id),f=n=>Number(n).toLocaleString('vi-VN'),t=s=>s?new Date(s).toLocaleTimeString('vi-VN'):'';
+async function j(u){const r=await fetch(u);if(!r.ok)throw new Error(u+' '+r.status);return r.json()}
+function draw(rows){
+  const keys=[...new Set(rows.map(r=>r.window_start))].sort(),W=900,H=200,P=24;
+  const val=(k,s)=>(rows.find(r=>r.window_start===k&&r.status===s)||{tx:0}).tx;
+  const max=Math.max(1,...keys.flatMap(k=>[val(k,'SUCCEEDED'),val(k,'DECLINED')]));
+  const line=(s,c)=>'<polyline fill="none" stroke="'+c+'" stroke-width="2" points="'+keys.map((k,i)=>
+    (P+i*(W-2*P)/Math.max(1,keys.length-1))+','+(H-P-val(k,s)/max*(H-2*P))).join(' ')+'"/>';
+  $('chart').innerHTML=line('SUCCEEDED','#16a34a')+line('DECLINED','#dc2626')+
+   '<text x="'+P+'" y="14" fill="currentColor" font-size="11">max '+f(max)+' | xanh: thành công, đỏ: từ chối</text>';
+}
+async function load(){
+  try{
+    const m=$('win').value,[s,se,al]=await Promise.all([j('/api/summary?minutes='+m),j('/api/series?minutes='+m),j('/api/alerts')]);
+    const g=n=>s.by_status.find(x=>x.status===n)||{tx:0,amount:0};
+    $('ok').textContent=f(g('SUCCEEDED').tx);$('bad').textContent=f(g('DECLINED').tx);
+    $('rev').textContent=f(g('SUCCEEDED').amount.toFixed(2));
+    $('lat').textContent=(s.latency.avg_ms/1000).toFixed(1)+'s / '+(s.latency.max_ms/1000).toFixed(1)+'s';
+    draw(se);
+    $('al').innerHTML=al.length?al.map(a=>'<tr><td>'+a.user_id+'</td><td>'+t(a.first_decline)+'</td><td>'+t(a.approved_at)+'</td><td>'+a.declines+'</td><td>'+(a.avg_declined??'')+'</td><td>'+(a.approved??'')+'</td></tr>').join(''):'<tr><td colspan="6" class="mut">Chưa có cảnh báo</td></tr>';
+    $('upd').textContent=' cập nhật '+new Date().toLocaleTimeString('vi-VN');
+  }catch(e){$('upd').textContent=' lỗi: '+e.message}
+}
+$('win').onchange=load;load();setInterval(load,3000);
+</script></body></html>

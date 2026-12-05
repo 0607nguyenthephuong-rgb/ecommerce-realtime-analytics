@@ -72,5 +72,5 @@ volumes:
 
 networks:
   ecommerce:
-    name: ${ECOMMERCE_DOCKER_NETWORK:-ecommerce_default}
+    name: ${ECOMMERCE_DOCKER_NETWORK:-ecommerce-realtime-analytics_default}
     external: true
