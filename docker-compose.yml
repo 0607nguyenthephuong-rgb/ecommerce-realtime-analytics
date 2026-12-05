@@ -1,3 +1,4 @@
+name: ecommerce-realtime-analytics
 
 services:
   kafka:
