@@ -31,7 +31,9 @@ services:
       POSTGRES_PASSWORD: ecommerce_dev_password
       POSTGRES_DB: ecommerce
     ports:
-      - "127.0.0.1:5432:5432"
+      # WSL commonly has a host PostgreSQL on 5432. The project database uses
+      # 5433 on the host; containers continue to use postgres:5432.
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -61,7 +63,44 @@ services:
       retries: 20
       start_period: 300s
 
+  flink-jobmanager:
+    profiles: [recommendation]
+    image: flink:1.20.3-scala_2.12-java17
+    container_name: flink-jobmanager
+    command: jobmanager
+    environment:
+      TZ: UTC
+      RECO_STREAM_EPOCH: ${RECO_STREAM_EPOCH:-1}
+      RECO_ANALYTICS_TOPIC: ${ECOMMERCE_TOPIC:-ecommerce.events.replay}
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes: &flink-volumes
+      - ./deploy/flink/conf/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
+      - ./deploy/flink/sql:/opt/sql:ro
+      - ./deploy/flink/jars/flink-sql-connector-kafka-3.3.0-1.20.jar:/opt/flink/lib/flink-sql-connector-kafka-3.3.0-1.20.jar:ro
+      - ./deploy/flink/jars/flink-connector-jdbc-3.4.0-1.20.jar:/opt/flink/lib/flink-connector-jdbc-3.4.0-1.20.jar:ro
+      - ./deploy/flink/jars/postgresql-42.7.4.jar:/opt/flink/lib/postgresql-42.7.4.jar:ro
+      - ./flink-recommendation/target/flink-recommendation-1.0.0.jar:/opt/flink/usrlib/flink-recommendation.jar:ro
+      - flink_state:/opt/flink/state
+    depends_on:
+      - kafka
+      - postgres
+
+  flink-taskmanager:
+    profiles: [recommendation]
+    image: flink:1.20.3-scala_2.12-java17
+    container_name: flink-taskmanager
+    command: taskmanager
+    environment:
+      TZ: UTC
+      RECO_STREAM_EPOCH: ${RECO_STREAM_EPOCH:-1}
+      RECO_ANALYTICS_TOPIC: ${ECOMMERCE_TOPIC:-ecommerce.events.replay}
+    depends_on:
+      - flink-jobmanager
+    volumes: *flink-volumes
+
 volumes:
   kafka_data:
   postgres_data:
   oracle_data:
+  flink_state:

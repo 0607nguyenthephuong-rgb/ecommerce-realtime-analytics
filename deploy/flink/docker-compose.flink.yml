@@ -5,13 +5,15 @@
 #   docker compose -f deploy/flink/docker-compose.flink.yml up -d
 #
 # Joins the network created by the main stack, so postgres:5432 and kafka:19092
-# resolve. Relative paths are relative to this file.
+# resolve. Set ECOMMERCE_DOCKER_NETWORK when the main Compose project differs.
 services:
   flink-jobmanager:
     image: flink:1.20.3-scala_2.12-java17
     container_name: flink-jobmanager
     environment:
       TZ: UTC
+      RECO_STREAM_EPOCH: ${RECO_STREAM_EPOCH:-1}
+      RECO_ANALYTICS_TOPIC: ${ECOMMERCE_TOPIC:-ecommerce.events.replay}
     command: jobmanager
     ports:
       - "8081:8081"
@@ -21,6 +23,7 @@ services:
       - ./jars/flink-sql-connector-kafka-3.3.0-1.20.jar:/opt/flink/lib/flink-sql-connector-kafka-3.3.0-1.20.jar:ro
       - ./jars/flink-connector-jdbc-3.4.0-1.20.jar:/opt/flink/lib/flink-connector-jdbc-3.4.0-1.20.jar:ro
       - ./jars/postgresql-42.7.4.jar:/opt/flink/lib/postgresql-42.7.4.jar:ro
+      - ../../flink-recommendation/target/flink-recommendation-1.0.0.jar:/opt/flink/usrlib/flink-recommendation.jar:ro
       - flink_state:/opt/flink/state
     networks: [ecommerce]
 
@@ -29,6 +32,8 @@ services:
     container_name: flink-taskmanager
     environment:
       TZ: UTC
+      RECO_STREAM_EPOCH: ${RECO_STREAM_EPOCH:-1}
+      RECO_ANALYTICS_TOPIC: ${ECOMMERCE_TOPIC:-ecommerce.events.replay}
     command: taskmanager
     depends_on:
       - flink-jobmanager
@@ -67,5 +72,5 @@ volumes:
 
 networks:
   ecommerce:
-    name: ecommerce-realtime-analytics_default
+    name: ${ECOMMERCE_DOCKER_NETWORK:-ecommerce_default}
     external: true

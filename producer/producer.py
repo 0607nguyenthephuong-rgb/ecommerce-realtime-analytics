@@ -18,8 +18,10 @@ def parse_event_time(value):
     ).replace(tzinfo=timezone.utc)
 
 
-def discover_csv_files(data_dir, pattern):
+def discover_csv_files(data_dir, pattern, excluded_files=()):
+    excluded = {Path(value).as_posix() for value in excluded_files}
     files = sorted(path for path in data_dir.glob(pattern) if path.is_file())
+    files = [path for path in files if path.relative_to(data_dir).as_posix() not in excluded]
     if not files:
         raise FileNotFoundError(f"No CSV files found in {data_dir}")
     for path in files:
@@ -143,6 +145,8 @@ def main():
     parser = argparse.ArgumentParser(description="Stream CSV events into Oracle")
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--pattern", default="*.csv")
+    parser.add_argument("--exclude-file", action="append", default=[],
+                        help="relative CSV path to keep out of the Oracle/Kafka stream; repeatable")
     parser.add_argument("--analytics-topic", default="ecommerce.events.replay")
     parser.add_argument("--payments-topic", default="ecommerce.payments")
     parser.add_argument("--speed", type=float, default=600)
@@ -163,7 +167,7 @@ def main():
     data_dir = args.data_dir.resolve()
     if not data_dir.is_dir():
         parser.error(f"CSV directory not found: {data_dir}")
-    files = discover_csv_files(data_dir, args.pattern)
+    files = discover_csv_files(data_dir, args.pattern, args.exclude_file)
     print(f"Streaming CSV -> Oracle at {args.speed}x", flush=True)
     replay(files, data_dir, args.analytics_topic, args.payments_topic,
            args.speed, args.max_events, args.log_every, args.decline_rate)

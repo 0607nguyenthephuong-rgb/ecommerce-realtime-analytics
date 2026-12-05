@@ -3,7 +3,7 @@ jobmanager.rpc.address: flink-jobmanager
 
 jobmanager.memory.process.size: 1024m
 taskmanager.memory.process.size: 2048m
-taskmanager.numberOfTaskSlots: 2
+taskmanager.numberOfTaskSlots: 3
 parallelism.default: 1
 
 # Checkpoints and savepoints share one volume so a stopped TaskManager can

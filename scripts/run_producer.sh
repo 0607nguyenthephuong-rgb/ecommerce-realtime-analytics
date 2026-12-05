@@ -10,6 +10,7 @@ DATA_DIR="${ECOMMERCE_DATA_DIR:-$PROJECT_ROOT/data}"
 ANALYTICS_TOPIC="${ECOMMERCE_TOPIC:-ecommerce.events.replay}"
 PAYMENTS_TOPIC="${ECOMMERCE_PAYMENTS_TOPIC:-ecommerce.payments}"
 SPEED="${ECOMMERCE_REPLAY_SPEED:-600}"
+PYTHON_BIN="${PYTHON_BIN:-python}"
 
 # Check CSV directory
 if [ ! -d "$DATA_DIR" ]; then
@@ -26,9 +27,18 @@ echo "Analytics topic: $ANALYTICS_TOPIC"
 echo "Replay speed:   ${SPEED}x"
 echo "========================================"
 
+EXTRA_ARGS=()
+if [[ "${ECOMMERCE_EXCLUDE_TRAINING_MONTH:-1}" == "1" ]]; then
+    TRAINING_FILE="$("$PYTHON_BIN" scripts/prepare_training_month.py \
+        --data-dir "$DATA_DIR" --print-first-file)"
+    EXTRA_ARGS=(--exclude-file "$TRAINING_FILE")
+    echo "Excluded training CSV: $TRAINING_FILE"
+fi
+
 exec python -m producer.producer \
     --data-dir "$DATA_DIR" \
     --analytics-topic "$ANALYTICS_TOPIC" \
     --payments-topic "$PAYMENTS_TOPIC" \
     --speed "$SPEED" \
+    "${EXTRA_ARGS[@]}" \
     "$@"

@@ -18,7 +18,7 @@ so windows and the dashboard have to follow wall-clock time.
 
 ## Prerequisites
 
-- Main stack running: `docker compose up -d postgres kafka ecommerce-oracle`
+- Main stack running: `docker compose up -d postgres kafka oracle`
 - JARs downloaded: `bash scripts/fetch_jars.sh`
 - On an 11 GB WSL host use **shift mode** (`scripts/mode.sh`): never run Spark and
   Flink at the same time.
@@ -61,7 +61,7 @@ and Kafdrop <http://localhost:9000>.
 ## Quick checks
 
 ```bash
-docker compose -f deploy/flink/docker-compose.flink.yml ps
+docker compose --profile recommendation ps
 curl -s localhost:8081/jobs/overview | python -m json.tool | grep -E '"(name|state)"'
 docker exec ecommerce-postgres psql -U ecommerce -d ecommerce \
   -c 'SELECT status, count(*), sum(amount_sum) FROM rt_payment_minute GROUP BY 1'

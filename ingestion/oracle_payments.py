@@ -114,7 +114,7 @@ def _positive_int(value, name):
         result = int(value)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{name} must be a positive integer") from exc
-    if result <= 0 or result >= 10**19 or str(result) != str(value):
+    if result <= 0 or result > 2**63 - 1 or str(result) != str(value):
         raise ValueError(f"{name} must be a positive integer")
     return result
 
@@ -218,6 +218,8 @@ def process_event(connection, event, analytics_topic, payments_topic):
                 brand=event.get("brand"))
 
             payload = dict(event)
+            payload["event_schema_version"] = 2
+            payload["source_price"] = str(info["source_price"])
             payload["event_time"] = info["event_time"].isoformat()
             payload["product_id"] = info["product_id"]
             payload["user_id"] = info["user_id"]
@@ -261,6 +263,7 @@ def process_event(connection, event, analytics_topic, payments_topic):
                 if status == "SUCCEEDED":
                     payload.update({
                         "price": str(amount), "quantity": info["quantity"],
+                        "checkout_unit_price": str(amount / info["quantity"]),
                         "order_id": order_id, "payment_id": payment_id,
                         "payment_status": "SUCCEEDED",
                     })
