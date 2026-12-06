@@ -7,7 +7,7 @@
 **Commit đã đọc:** `4c980cf2df3b9386140e9b62c592fa7faa4e4be8`
 **Ngôn ngữ:** giải thích bằng tiếng Việt; tên module, schema, API và config bằng tiếng Anh.
 
-> **Tài liệu lịch sử (2026-11-29).** Đây là đặc tả ban đầu; code hiện tại đã khác ở một số điểm. Ví dụ: job Flink không còn ghi `ecommerce.reco.closed_sessions` và `ecommerce.reco.late_events` (không có consumer), sự kiện muộn/không hợp lệ chỉ được ghi log. Trạng thái thực tế xem `docs/RECOMMENDATION_IMPLEMENTATION.md` và `PROJECT_MAP.md`.
+> **Tài liệu lịch sử (2026-11-29).** Đây là đặc tả ban đầu; code hiện tại đã khác ở một số điểm. Ví dụ: job Flink không còn ghi `ecommerce.reco.closed_sessions` và `ecommerce.reco.late_events` (không có consumer), sự kiện muộn/không hợp lệ chỉ được ghi log. Trạng thái thực tế xem mục "Limits and contracts" trong `README.md` và `PROJECT_MAP.md`.
 
 > Đây là tài liệu giao việc triển khai, không phải báo cáo benchmark. Các ngưỡng ML và ngân sách tài nguyên bên dưới là mặc định khởi đầu cần kiểm chứng. Không tuyên bố hệ thống đã đạt chất lượng hoặc chạy đồng thời toàn bộ stack trên 11 GB RAM.
 
@@ -984,7 +984,6 @@ scripts/setup_recommendation.sh
 scripts/benchmark_recommendation.sh
 requirements-recommendation.txt
 tests/recommendation/
-docs/RECOMMENDATION_IMPLEMENTATION.md
 docs/RECOMMENDATION_RUNBOOK.md
 ```
 

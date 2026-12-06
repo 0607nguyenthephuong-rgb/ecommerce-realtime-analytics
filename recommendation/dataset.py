@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .contracts import Event, Query
-from .evaluate import evaluate_queries
+from .evaluate import evaluate_queries, mean_candidate_recall
 from .labels import label_queries, temporal_split
 from .replay import replay
 from .train import fit_ranker, load_verified_model
@@ -145,11 +145,31 @@ def evaluate_dataset(folder, model_root, model_version, config):
         if len(row["features"]) != len(FEATURES):
             raise ValueError("feature length mismatch")
         grouped[row["query_id"]].append(row)
-    evaluations = []
+    index = {name: position for position, name in enumerate(FEATURES)}
+
+    def popularity(row):
+        values = row["features"]
+        return (6 * values[index["product_purchases_7d"]] + 3 * values[index["product_carts_7d"]]
+                + values[index["product_views_7d"]])
+
+    strategies = {"model": [], "retrieval_rrf": [], "popularity_7d": []}
+    coverage = []
     for rows in grouped.values():
+        positives = rows[0]["future_positive_ids"]
         predictions = model.predict(np.asarray([row["features"] for row in rows], dtype=np.float32))
-        ranked = [row["product_id"] for row, score in sorted(zip(rows, predictions),
-                  key=lambda pair: (-pair[1], pair[0]["product_id"]))]
-        evaluations.append({"ranked_items": ranked,
-                            "future_positive_ids": rows[0]["future_positive_ids"]})
-    return evaluate_queries(evaluations, 20)
+        orderings = {
+            "model": [row for row, score in sorted(zip(rows, predictions),
+                      key=lambda pair: (-pair[1], pair[0]["product_id"]))],
+            "retrieval_rrf": sorted(rows, key=lambda row: (-row["retrieval_score"], row["product_id"])),
+            "popularity_7d": sorted(rows, key=lambda row: (-popularity(row), row["product_id"])),
+        }
+        for name, ordered in orderings.items():
+            strategies[name].append({"ranked_items": [row["product_id"] for row in ordered],
+                                     "future_positive_ids": positives})
+        coverage.append({"candidate_ids": [row["product_id"] for row in rows],
+                         "future_positive_ids": positives})
+    result = evaluate_queries(strategies["model"], 20)
+    result["baselines"] = {name: evaluate_queries(strategies[name], 20)
+                           for name in ("retrieval_rrf", "popularity_7d")}
+    result["candidate_recall"] = mean_candidate_recall(coverage)
+    return result

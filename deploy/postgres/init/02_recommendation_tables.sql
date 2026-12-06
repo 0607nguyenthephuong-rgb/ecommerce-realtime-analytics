@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS reco_user_profile (
   data_as_of timestamptz NOT NULL, payload jsonb NOT NULL,
   published_at timestamptz NOT NULL DEFAULT now()
 );
+-- The previous profile of each user, kept by materialize (newest 3 per user)
+-- for audit and rollback. reco_user_profile always holds the live version.
+CREATE TABLE IF NOT EXISTS reco_user_profile_history (
+  user_id bigint NOT NULL, profile_version text NOT NULL,
+  eligibility_valid_until timestamptz, data_as_of timestamptz NOT NULL,
+  payload jsonb NOT NULL, archived_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, profile_version)
+);
 CREATE TABLE IF NOT EXISTS reco_product (
   product_id bigint PRIMARY KEY, reference_version text NOT NULL,
   feature_version text NOT NULL, first_seen_time timestamptz NOT NULL,

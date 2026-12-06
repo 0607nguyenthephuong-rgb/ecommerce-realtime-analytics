@@ -35,7 +35,7 @@ profile:
   minimum_decayed_evidence: 2.0
   minimum_profile_age_days: 7
   confidence_prior_sessions: 5.0
-  # RESERVED: not read by any code yet.
+  # Pseudo-sessions of population price mean mixed into each user's category price.
   price_prior_strength: 5.0
   # RESERVED: features.py uses the literal 3 for this today.
   price_min_purchase_items: 3
@@ -65,14 +65,17 @@ candidates:
   exclude_purchased_in_current_session: true
 training:
   label_horizon_hours: 24
-  query_positive_event_positions: [1, 5]
-  max_queries_per_session: 2
+  # A training query is taken when a session reaches this many positive events,
+  # so long sessions are represented too (at most max_queries_per_session each).
+  query_positive_event_positions: [1, 3, 6, 12]
+  max_queries_per_session: 4
+  # Graded relevance of a candidate within label_horizon_hours of the query:
+  # 0 = nothing, 1 = added to cart, 2 = purchased. Needs 3 gains (index = grade).
+  label_gain: [0, 1, 3]
   history_days: 28
   validation_days: 3
   test_days: 3
   max_training_rows: 3000000
-  # RESERVED: not read by any code yet (candidates.limit is what is used).
-  max_candidates_per_query: 200
   selection_seed: 20261129
   early_stopping_rounds: 50
   n_estimators: 500
@@ -83,11 +86,5 @@ training:
   n_jobs: 4
 resources:
   reference_query_cap: 5000
-  # RESERVED: not read by any code yet.
-  heavy_job_concurrency: 1
   spark_shuffle_partitions: 8
   training_process_budget_mb: 3072
-  # RESERVED: not read by any code yet.
-  minimum_host_headroom_mb: 2048
-  # RESERVED: not read by any code yet.
-  api_workers: 1

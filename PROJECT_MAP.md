@@ -2,7 +2,7 @@
 
 | File | Làm gì | Sửa khi |
 |---|---|---|
-| [`docker-compose.yml`](docker-compose.yml) | Dựng Kafka, PostgreSQL, Oracle; profile `recommendation` thêm Flink JobManager/TaskManager (mount jar `flink-recommendation-1.0.0.jar`) | đổi cổng, mật khẩu, image |
+| [`docker-compose.yml`](docker-compose.yml) | Dựng Kafka, PostgreSQL, Oracle; profile `recommendation` thêm Flink JobManager/TaskManager (mount jar `flink-recommendation-1.0.0.jar`) và job một lần `flink-state-init` chown volume checkpoint cho user `flink` | đổi cổng, mật khẩu, image |
 | [`.env.example`](.env.example) | Danh sách biến môi trường mẫu (không tự nạp) | thêm biến cấu hình mới |
 | [`.gitignore`](.gitignore) | Loại `data/`, `lakehouse/`, `logs/`, `target/`, `__pycache__`… | thêm thư mục không muốn đưa lên Git |
 | [`requirements.txt`](requirements.txt) | Thư viện pipeline: `confluent-kafka`, `oracledb` | thêm thư viện cho pipeline |
@@ -78,24 +78,28 @@ Tua lại tháng cũ, tại mỗi thời điểm chỉ dùng thông tin trước
 | [`recommendation/contracts.py`](recommendation/contracts.py) | Kiểu dữ liệu chung `Event`, `Candidate`, `Query` | thêm trường cho event/query |
 | [`recommendation/time_utils.py`](recommendation/time_utils.py) | Cửa sổ ngày UTC, hàm decay, khóa ổn định | đổi quy ước thời gian |
 | [`recommendation/session_reference.py`](recommendation/session_reference.py) | `Session` và `sessionize` chuẩn (gap 30 phút) cho batch/replay | đổi định nghĩa session |
-| [`recommendation/profile_math.py`](recommendation/profile_math.py) | Điều kiện eligible, affinity có decay, kênh giá mua/duyệt, thống kê mua lặp | đổi công thức profile |
+| [`recommendation/profile_math.py`](recommendation/profile_math.py) | Điều kiện eligible, affinity có decay, kênh giá mua/duyệt (có co giãn về trung bình quần thể `shrink_price`), thống kê mua lặp | đổi công thức profile |
 | [`recommendation/covisitation.py`](recommendation/covisitation.py) | Cặp sản phẩm cùng session, chỉ mục láng giềng (half-life 7 ngày) | đổi cách tính "hay xem cùng" |
+| [`recommendation/candidate_policy.py`](recommendation/candidate_policy.py) | Quy tắc chấm điểm ứng viên **dùng chung** cho replay (train) và Postgres (phục vụ): co-visit giảm theo vị trí, top 5 category/brand, trọng số trending, popularity 7 ngày | đổi cách chấm ứng viên (sửa một chỗ, hai phía cùng đổi) |
 | [`recommendation/retrieval.py`](recommendation/retrieval.py) | Chính sách gom ≤200 ứng viên từ 5 nguồn, RRF `1/(60+rank)` | đổi ngân sách/quy tắc gom |
 | [`recommendation/feature_schema.py`](recommendation/feature_schema.py) | Danh sách **58 feature** có thứ tự + hash schema | thêm/bớt feature (phải train lại) |
 | [`recommendation/features.py`](recommendation/features.py) | Tính 58 giá trị feature cho từng ứng viên | đổi cách tính feature |
 | [`recommendation/stores/__init__.py`](recommendation/stores/__init__.py) | Đánh dấu package | không cần |
 | [`recommendation/stores/base.py`](recommendation/stores/base.py) | Giao diện `CandidateStore` mà retrieval/features cần | |
-| [`recommendation/stores/replay.py`](recommendation/stores/replay.py) | Kho trong bộ nhớ cho replay, chỉ thấy event trước cutoff | |
+| [`recommendation/stores/replay.py`](recommendation/stores/replay.py) | Kho trong bộ nhớ cho replay, chỉ thấy event trước cutoff; tính cả bộ đếm sản phẩm (views/carts/purchases 1-7-30 ngày, tuổi) y như bundle Spark | |
 | [`recommendation/replay.py`](recommendation/replay.py) | Tái dựng query + ứng viên + feature theo từng thời điểm | |
-| [`recommendation/labels.py`](recommendation/labels.py) | Gán nhãn "mua trong 24h", đánh dấu censored, chia train/val/test theo thời gian | đổi horizon/cách chia |
+| [`recommendation/labels.py`](recommendation/labels.py) | Gán nhãn theo bậc trong 24h (mua = 2, chỉ thêm giỏ = 1, không = 0), đánh dấu censored, chia train/val/test theo thời gian | đổi horizon/cách chia |
 | [`recommendation/dataset.py`](recommendation/dataset.py) | Tạo và chốt nhãn bộ dữ liệu tham chiếu (cap 100.000 event) | |
-| [`recommendation/train.py`](recommendation/train.py) | Huấn luyện LambdaRank, lưu model + manifest + SHA-256, tải model có kiểm checksum | đổi hyper-parameter, kiểm tra model |
-| [`recommendation/evaluate.py`](recommendation/evaluate.py) | Tính Recall@k và NDCG@k | thêm chỉ số đánh giá |
+| [`recommendation/train.py`](recommendation/train.py) | Huấn luyện LambdaRank, in bảng tiến trình theo từng epoch (stderr), lưu model + manifest + `training_log.json` + SHA-256, tải model có kiểm checksum | đổi hyper-parameter, kiểm tra model |
+| [`recommendation/evaluate.py`](recommendation/evaluate.py) | Tính Recall@k, NDCG@k, độ phủ của bước lấy ứng viên | thêm chỉ số đánh giá |
 | [`scripts/train_recommendation_model.py`](scripts/train_recommendation_model.py) | Chạy chuỗi dataset → train → đánh giá → (kích hoạt) | |
 | [`scripts/train_first_month_model.sh`](scripts/train_first_month_model.sh) | Train từ JSONL tháng đầu; `RECO_ACTIVATE_MODEL=1` để kích hoạt | |
 | [`scripts/retrain_recommendation_month.sh`](scripts/retrain_recommendation_month.sh) | Train lại từ một CSV tháng bất kỳ | |
 | [`tests/recommendation/test_reference.py`](tests/recommendation/test_reference.py) | Kiểm tra replay, sessionization, rò rỉ tương lai | |
 | [`tests/recommendation/test_training_month.py`](tests/recommendation/test_training_month.py) | Kiểm tra `prepare_training_month.py` | |
+| [`tests/recommendation/test_candidate_parity.py`](tests/recommendation/test_candidate_parity.py) | 4 test: replay và Postgres chấm ứng viên giống nhau | |
+| [`tests/recommendation/test_training_log.py`](tests/recommendation/test_training_log.py) | 2 test: bảng tiến trình, `training_log.json`, label_gain phải đủ bậc | |
+| [`tests/recommendation/test_price_shrinkage.py`](tests/recommendation/test_price_shrinkage.py) | 4 test co giãn giá về quần thể | |
 | [`tests/recommendation/test_config_sync.py`](tests/recommendation/test_config_sync.py) | Báo lỗi nếu gap/lateness/chu kỳ snapshot trong `SessionOperator.java` lệch với `configs/recommendation.yaml` | đổi tham số session ở Python hoặc Flink |
 
 # CHƯƠNG 6. Nhập hàng lên kệ: dựng "gói dữ liệu" phục vụ
@@ -111,7 +115,8 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 | [`recommendation/batch/incremental.py`](recommendation/batch/incremental.py) | Làm mới tăng dần bằng CDF, chỉ tính lại user/sản phẩm bị ảnh hưởng | |
 | [`recommendation/batch/profiles.py`](recommendation/batch/profiles.py) | Khung Spark cho affinity (decay) và giá | |
 | [`recommendation/batch/index.py`](recommendation/batch/index.py) | Dựng chỉ mục láng giềng bất biến từ bundle | |
-| [`recommendation/materialize.py`](recommendation/materialize.py) | Đẩy 1 bundle vào PostgreSQL trong **một transaction**; sau khi đổi con trỏ active chỉ giữ bản active + 1 bản trước của neighbors và bundle trending | |
+| [`recommendation/materialize.py`](recommendation/materialize.py) | Đẩy 1 bundle vào PostgreSQL trong **một transaction**; sau khi đổi con trỏ active chỉ giữ bản active + 1 bản trước của neighbors và bundle trending; co giãn giá về quần thể; lưu 3 bản hồ sơ trước vào `reco_user_profile_history` | |
+| [`scripts/benchmark_refresh.py`](scripts/benchmark_refresh.py) | Đo backfill và refresh gia tăng trên Silver giả (thời gian, dung lượng từng bảng) | đổi quy mô đo |
 | [`recommendation/scheduler.py`](recommendation/scheduler.py) | Làm mới theo giờ, chỉ tiến theo frontier người vận hành xác nhận; còn tồn đọng thì làm liên tục không ngủ, lỗi thì thử lại tăng dần (tối đa 5 lần) | đổi lịch |
 | [`recommendation/cli.py`](recommendation/cli.py) | Cửa vào dòng lệnh (`python -m recommendation.cli`): inspect, backfill, refresh, build-index, materialize, serve, schedule… | thêm lệnh vận hành |
 | [`scripts/monthly_recommendation_refresh.sh`](scripts/monthly_recommendation_refresh.sh) | Refresh → build-index → materialize → retrain theo tháng | |
@@ -144,7 +149,7 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 |---|---|---|
 | [`deploy/flink/sql/rt_payment_metrics.sql`](deploy/flink/sql/rt_payment_metrics.sql) | Cửa sổ TUMBLE 5 giây, gộp purchase + declined → `rt_payment_minute` (số tiền: nếu có `checkout_unit_price` thì `price` đã là tổng đơn, không nhân thêm quantity) | đổi cửa sổ/chỉ số |
 | [`deploy/flink/sql/fraud_cep.sql`](deploy/flink/sql/fraud_cep.sql) | `MATCH_RECOGNIZE`: 3–5 declined liên tiếp rồi 1 succeeded ≥100 trong 2 phút; mẫu khai báo một lần trong view `card_testing`, hai sink dùng chung | đổi luật gian lận |
-| [`deploy/flink/conf/flink-conf.yaml`](deploy/flink/conf/flink-conf.yaml) | Bộ nhớ, slot, đường checkpoint của Flink | |
+| [`deploy/flink/conf/flink-conf.yaml`](deploy/flink/conf/flink-conf.yaml) | Bộ nhớ, slot, đường checkpoint của Flink, cờ `--add-opens` cho Java 17 (cần cho job DataStream) | |
 | [`deploy/flink/docker-compose.flink.yml`](deploy/flink/docker-compose.flink.yml) | Dịch vụ Flink + Grafana + Kafdrop cho đường nhanh | |
 | [`deploy/flink/README.md`](deploy/flink/README.md) | Hướng dẫn Phase 1 (backfill/demo, kiểm tra, xử lý lỗi) | |
 | [`deploy/flink/jars/README.md`](deploy/flink/jars/README.md) | Giải thích 3 jar cần tải, vì sao không mount cả thư mục | |
@@ -161,7 +166,7 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 
 | File | Làm gì | Sửa khi |
 |---|---|---|
-| [`flink-recommendation/pom.xml`](flink-recommendation/pom.xml) | Maven: Flink 1.20.3, Kafka connector, RocksDB, Jackson, JUnit, shade tạo jar | đổi phiên bản/thư viện |
+| [`flink-recommendation/pom.xml`](flink-recommendation/pom.xml) | Maven: Flink 1.20.3, connector Kafka dạng shaded (provided, dùng chung bản trong `/opt/flink/lib`), RocksDB, Jackson ghim 2.17.2 cả 3 module, JUnit, shade tạo jar | đổi phiên bản/thư viện |
 | [`flink-recommendation/src/main/java/ecommerce/recommendation/RecommendationJob.java`](flink-recommendation/src/main/java/ecommerce/recommendation/RecommendationJob.java) | Điểm vào: Kafka source, parse, watermark 5 phút, nối các operator, sink 2 topic `ecommerce.reco.session_snapshots` / `trending_snapshots` (sự kiện muộn/không hợp lệ chỉ ghi log, không còn topic `closed_sessions`/`late_events`) | đổi đường đi dữ liệu |
 | [`flink-recommendation/src/main/java/ecommerce/recommendation/RawRecord.java`](flink-recommendation/src/main/java/ecommerce/recommendation/RawRecord.java) | Bản ghi thô (nội dung + topic/partition/offset) | |
 | [`flink-recommendation/src/main/java/ecommerce/recommendation/EventData.java`](flink-recommendation/src/main/java/ecommerce/recommendation/EventData.java) | Parse và kiểm tra JSON event; nhận giờ ISO-8601 và dạng CSV `yyyy-MM-dd HH:mm:ss UTC`; danh mục = `category_id`, thiếu thì `category_code` (khớp phía Python) | đổi trường event |
@@ -178,7 +183,6 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 | [`README.md`](README.md) | Hướng dẫn chính: simple mode, cách hoạt động, pipeline đầy đủ |
 | [`ECOMMERCE_PROJECT_FLOW.md`](ECOMMERCE_PROJECT_FLOW.md) | Luồng dữ liệu Oracle/Kafka/Spark/Flink, có sơ đồ Mermaid và bản đồ code |
 | [`docs/ARCHITECTURE_REPORT.md`](docs/ARCHITECTURE_REPORT.md) | Báo cáo kiến trúc: mục tiêu, phase, đo đạc, đánh đổi, nhật ký sự cố, runbook |
-| [`docs/RECOMMENDATION_IMPLEMENTATION.md`](docs/RECOMMENDATION_IMPLEMENTATION.md) | Luồng dữ liệu gợi ý, **trạng thái và giới hạn**, hợp đồng cốt lõi |
 | [`docs/RECOMMENDATION_RUNBOOK.md`](docs/RECOMMENDATION_RUNBOOK.md) | Sổ vận hành gợi ý: train, publish, online, lịch, vòng đời model |
 | [`Recommendation_Implementation_Spec_Codex.md`](Recommendation_Implementation_Spec_Codex.md) | Đặc tả tiếng Việt 1.177 dòng (nguồn yêu cầu của phần gợi ý); đã đánh dấu là tài liệu lịch sử |
 | [`checkpoint.pptx`](checkpoint.pptx) | Slide checkpoint cũ (13 slide: Oracle, outbox, Bronze/Silver/Gold, demo mẫu); không nói về hệ gợi ý; giữ nguyên |

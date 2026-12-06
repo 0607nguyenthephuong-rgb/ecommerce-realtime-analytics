@@ -549,8 +549,9 @@ bash scripts/reset_kafka.sh
 bash scripts/run_online_pipeline.sh
 ```
 
-The recommendation implementation and scale limits are documented in
-[implementation status](docs/RECOMMENDATION_IMPLEMENTATION.md). To verify the
+Scale limits and core contracts are listed under "Limits and contracts" at the
+end of this file; the operating steps are in
+[docs/RECOMMENDATION_RUNBOOK.md](docs/RECOMMENDATION_RUNBOOK.md). To verify the
 wiring without changing existing services or lakehouse data, run
 `bash scripts/smoke_recommendation.sh` after installing the recommendation
 dependencies.
@@ -562,4 +563,26 @@ dependencies.
 - **Retention:** `scripts/compact.sh` refuses a Delta retention shorter than 7 days unless `--allow-short-retention` is passed; run a recommendation refresh before the retention window ends. `scripts/materialize` keeps the active and previous bundle.
 - **Flink SQL (real-time dashboards):** `scripts/flink_submit.sh` renders the SQL with `scripts/render_flink_sql.py`, skips jobs that already run, and `scripts/prune_rt_tables.sh [HOURS]` trims the `rt_*` tables.
 - **Flink Java job:** invalid or too-late events are logged as warnings by the job; there are no `closed_sessions` / `late_events` topics any more.
+- **Flink Java job and the shared cluster:** the job jar must not bundle its own Kafka connector (the cluster already has the shaded SQL connector in `/opt/flink/lib`), and `deploy/flink/conf/flink-conf.yaml` carries the Java 17 `--add-opens` flags. Both were needed for `bash scripts/run_recommendation.sh build` + `start-online` to work.
 - **`checkpoint.pptx`** is a snapshot of the project at the course checkpoint (Oracle, outbox, Bronze/Silver/Gold). It does not describe the recommendation system.
+
+## Limits and contracts
+
+Core contracts
+- Event-time cutoff is exclusive for features. Labels use future purchases after the query through the configured horizon and exclude censored queries.
+- Calendar windows are UTC. Session gap is inclusive at exactly 30 minutes; finality waits for gap plus allowed lateness.
+- A model is used only if its checksum and ordered feature registry match; otherwise the API ranks by retrieval score and reports `model_version: null`.
+- Kafka delivery is at least once. The PostgreSQL projection is idempotent (absolute snapshots, revisions, epochs, DB-first offset commit); there is no end-to-end exactly-once claim.
+- User category price moments are shrunk toward the population mean with `profile.price_prior_strength` pseudo-sessions, both in the training replay and in the serving materialization. `materialize` keeps the three previous profile versions per user in `reco_user_profile_history`.
+
+Measured and known limits
+- **Incremental refresh** (`scripts/benchmark_refresh.py`, synthetic Silver, 1% new events, local Spark, 4 GB driver): 200k events: backfill 100 s, refresh 93 s. 2M events: backfill 228 s, refresh 130 s. The new bundle is as large as the old one (about 540 MB at 2M events), because the derived tables are rewritten in full. Only the changed users and products are re-sessionized, so the saving is compute, not output size. Hourly refreshes of tens of millions of events are not proven; run the benchmark at your size first.
+- The Python replay used for training is a bounded reference implementation (100,000 events, 5,000 queries, quadratic work); it is not a full-volume training pipeline.
+- `schedule` advances one business hour per cycle from an operator-provided frontier file. Verified source frontiers and automatic retraining/promotion are not included; model training, evaluation and activation are explicit commands.
+- A category trending scope is only re-emitted while that category receives events, so a quiet category keeps its last list until new events arrive. Global trending is unaffected.
+- The Flink Java job was run on a real cluster (submit, invalid events, sessions, tombstones, savepoint restore, TaskManager kill, PostgreSQL restart). The Oracle path was verified against Oracle Database Free 23ai (schema init, payment integration test, `reset_oracle_fast.sh`); the outbox relay under sustained load was not.
+- **Training output:** `recommendation.train` prints a progress table per epoch (one boosting round) to stderr: train/validation NDCG@10 and @20, the best validation score so far, elapsed time, then the best epoch and the top features by gain. Every model folder also gets `training_log.json` (full history and feature importance). Print every N epochs with `RECO_TRAIN_LOG_EVERY` (default 10).
+- **Evaluation report:** `recommendation.cli evaluate` returns the model's Recall@20/NDCG@20, the same metrics for two baselines (`retrieval_rrf`, `popularity_7d`) and `candidate_recall`, the share of future purchases that retrieval put among the candidates (the ceiling for Recall).
+- **Training labels:** a candidate scores 2 if bought within the horizon, 1 if only added to the cart, else 0 (`training.label_gain`); Recall/NDCG still count purchases only. Training queries are taken at 1, 3, 6 and 12 positive events of a session (`training.query_positive_event_positions`).
+- **Training and serving score candidates the same way:** both stores call `recommendation/candidate_policy.py`, and the replay computes the same product counters as the Spark bundle; `tests/recommendation/test_candidate_parity.py` guards this. Models trained before this change must be retrained.
+

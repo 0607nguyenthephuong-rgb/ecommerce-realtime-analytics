@@ -186,7 +186,8 @@ def run(args):
             return {"would_materialize": str(bundle)}
         from .materialize import materialize
         return {"bundle_version": materialize(bundle, args.postgres_dsn,
-                                                  root / "indexes" / args.index_version if args.index_version else None)}
+                                                  root / "indexes" / args.index_version if args.index_version else None,
+                                                  price_prior=config["profile"]["price_prior_strength"])}
     if args.command == "build-index":
         bundle = bundle_at(root, args.as_of, args.bundle_version)
         if args.dry_run:

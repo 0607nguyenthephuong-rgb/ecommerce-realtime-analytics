@@ -4,7 +4,8 @@ from datetime import timedelta
 
 from .contracts import Query
 from .features import build_features
-from .profile_math import affinity_at, daily_masses, eligibility, price_channels, repeat_profile
+from .profile_math import (affinity_at, daily_masses, eligibility, price_channels,
+                           repeat_profile, shrink_price)
 from .retrieval import generate_candidates
 from .session_reference import sessionize, event_counts
 from .stores.replay import ReplayStore
@@ -41,6 +42,8 @@ def replay(events, config, observed_until):
         # session is only available as a prefix, never as its final summary.
         gap = timedelta(minutes=config["session"]["gap_minutes"] + config["session"]["allowed_lateness_minutes"])
         final = [s for s in sessions[:-1] if s.last_time + gap < event.event_time]
+        everyone = [s for user in seen_by_user.values() for s in sessionize(user)
+                    if s.last_time + gap < event.event_time]
         gate = eligibility(final, event.event_time, config)
         profile = {**gate} if gate["eligible"] else {}
         if profile:
@@ -52,7 +55,9 @@ def replay(events, config, observed_until):
                 profile[f"{name}_shrunk"] = stats["shrunk"]
                 profile["evidence"] = stats["evidence"]
                 profile["confidence"] = stats["confidence"]
-            profile["price"] = price_channels(final, event.event_time, settings["history_days"], settings["half_life_days"])
+            own = price_channels(final, event.event_time, settings["history_days"], settings["half_life_days"])
+            population = price_channels(everyone, event.event_time, settings["history_days"], settings["half_life_days"])
+            profile["price"] = shrink_price(own, population, settings["price_prior_strength"])
             profile["repeat"] = repeat_profile(final, event.event_time, settings["history_days"])
         counts = event_counts(current)
         session = {"positive_count": len(positives), "view_count": counts["view"],
@@ -68,8 +73,7 @@ def replay(events, config, observed_until):
                    "purchased_in_session": {e.product_id for e in current.purchases}}
         # Store sees only events strictly earlier than cutoff. The triggering
         # event may contribute to the current session context above.
-        store = ReplayStore(seen, [s for user in seen_by_user.values() for s in sessionize(user)
-                                   if s.last_time + gap < event.event_time], event.event_time, config)
+        store = ReplayStore(seen, everyone, event.event_time, config)
         candidates = generate_candidates(context, store, config["candidates"])
         query = Query(stable_key("query-v1", event.user_id, event.event_id), event.user_id,
                       event.event_time, current.key, event.event_id,

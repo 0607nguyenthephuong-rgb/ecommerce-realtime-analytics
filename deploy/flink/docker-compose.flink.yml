@@ -17,6 +17,17 @@
 # To run Flink from this file instead (never both at once):
 #   docker compose -f deploy/flink/docker-compose.flink.yml --profile flink-standalone up -d
 services:
+  # A new named volume is owned by root, but Flink runs as the "flink" user (uid 9999)
+  # and cannot create checkpoint folders in it. This one-shot job fixes the owner.
+  flink-state-init:
+    profiles: [flink-standalone]
+    image: flink:1.20.3-scala_2.12-java17
+    user: root
+    entrypoint: ["chown", "-R", "flink:flink", "/opt/flink/state"]
+    volumes:
+      - flink_state:/opt/flink/state
+    networks: [ecommerce]
+
   flink-jobmanager:
     profiles: [flink-standalone]
     image: flink:1.20.3-scala_2.12-java17
@@ -36,6 +47,9 @@ services:
       - ./jars/postgresql-42.7.4.jar:/opt/flink/lib/postgresql-42.7.4.jar:ro
       - ../../flink-recommendation/target/flink-recommendation-1.0.0.jar:/opt/flink/usrlib/flink-recommendation.jar:ro
       - flink_state:/opt/flink/state
+    depends_on:
+      flink-state-init:
+        condition: service_completed_successfully
     networks: [ecommerce]
 
   flink-taskmanager:

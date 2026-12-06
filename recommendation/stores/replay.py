@@ -1,6 +1,13 @@
-"""In-memory point-in-time store for bounded historical fixtures and evaluation."""
-from collections import Counter, defaultdict
+"""In-memory point-in-time store for bounded historical fixtures and evaluation.
 
+Scores follow recommendation/candidate_policy.py and the product counters follow
+the Spark bundle (calendar-day windows relative to the cutoff), so the features
+seen in training match what the API reads from PostgreSQL.
+"""
+from collections import Counter, defaultdict
+from datetime import timedelta
+
+from .. import candidate_policy as policy
 from ..covisitation import neighbors, pair_daily
 from ..time_utils import calendar_window_start
 
@@ -12,14 +19,25 @@ class ReplayStore:
         self.cutoff = cutoff
         self.config = config
         self.products = {}
-        self.popularity = Counter()
+        self.by_product = defaultdict(list)
         for event in sorted(self.events, key=lambda e: e.key):
+            self.by_product[event.product_id].append(event)
             self.products[event.product_id] = {
                 "category_key": event.category_key, "brand_key": event.brand_key,
-                "price": event.observed_unit_price, "first_seen": self.products.get(event.product_id, {}).get("first_seen", event.event_time),
+                "price": event.observed_unit_price,
+                "first_seen": self.products.get(event.product_id, {}).get("first_seen", event.event_time),
                 "last_seen": event.event_time,
             }
-            self.popularity[event.product_id] += {"view": 1, "cart": 3, "purchase": 6, "remove_from_cart": 0}[event.event_type]
+        weekly_start = calendar_window_start(cutoff, policy.POPULARITY_DAYS)
+        trend_start = cutoff.replace(second=0, microsecond=0) - timedelta(minutes=policy.TREND_WINDOW_MINUTES - 1)
+        self.weekly = Counter()
+        self.trend = Counter()
+        for event in self.events:
+            weight = policy.EVENT_WEIGHTS[event.event_type]
+            if event.event_time.date() >= weekly_start:
+                self.weekly[event.product_id] += weight
+            if event.event_time >= trend_start:
+                self.trend[event.product_id] += weight
         self.neighbor_index = neighbors(pair_daily(self.sessions, config["covisitation"]["context_items"], config["covisitation"]["half_life_days"]),
                                         cutoff, config["covisitation"]["history_days"], config["covisitation"]["half_life_days"],
                                         config["covisitation"]["min_pair_sessions"], config["covisitation"]["neighbor_top_k"])
@@ -28,27 +46,58 @@ class ReplayStore:
         start = calendar_window_start(self.cutoff, self.config["product"]["catalog_active_lookback_days"])
         return {item for item, row in self.products.items() if row["last_seen"].date() >= start and (candidate_ids is None or item in candidate_ids)}
 
+    def _trending(self, limit):
+        # Same rule as serving: the realtime window, else the 7-day bundle list.
+        source = self.trend if any(score > 0 for score in self.trend.values()) else self.weekly
+        return policy.ranked(source, limit)
+
     def candidates(self, source, context, limit):
-        scores = defaultdict(float)
         if source == "covisitation":
-            for position, seed in enumerate(context.get("recent_items", ())[-20:][::-1]):
-                for item, score, _ in self.neighbor_index.get(seed, ()):
-                    scores[item] += score / (1 + position)
-        elif source in ("category", "brand"):
+            scores = policy.covisit_scores(
+                context.get("recent_items", ()),
+                lambda seed: [(item, score) for item, score, _ in self.neighbor_index.get(seed, ())])
+            return policy.ranked(scores, limit)
+        if source in ("category", "brand"):
             key = "category_key" if source == "category" else "brand_key"
-            preference = context.get("session", {}).get(f"{source}_affinity", {})
-            preference = {**context.get("profile", {}).get(f"{source}_affinity", {}), **preference}
+            wanted = set(policy.preferred_values(context, source))
+            if not wanted:
+                return []
+            pools = defaultdict(list)
             for item, product in self.products.items():
-                scores[item] = preference.get(product.get(key), 0) * self.popularity[item]
-        elif source == "repeat":
-            for item, row in context.get("profile", {}).get("repeat", {}).items():
-                scores[item] = row["count"]
-        elif source == "trending":
-            scores.update(self.popularity)
-        return [(item, score) for item, score in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0])) if score > 0][:limit]
+                if product.get(key) in wanted and self.weekly[item] > 0:
+                    pools[product[key]].append((-self.weekly[item], item))
+            scores = {}
+            for rows in pools.values():
+                for negative, item in sorted(rows)[:policy.POOL_PER_VALUE]:
+                    scores[item] = max(scores.get(item, 0.0), -negative)
+            return policy.ranked(scores, limit)
+        if source == "repeat":
+            repeated = context.get("profile", {}).get("repeat", {})
+            return sorted(((int(item), float(row["count"])) for item, row in repeated.items()),
+                          key=lambda row: (-row[1], row[0]))[:limit]
+        if source == "trending":
+            return self._trending(limit)
+        raise ValueError(f"unknown source: {source}")
 
     def fallback_products(self, context, limit):
-        return [item for item, _ in self.popularity.most_common(limit)]
+        return [item for item, _ in self._trending(limit)]
 
     def product(self, product_id, context):
-        return self.products.get(product_id, {})
+        base = self.products.get(product_id)
+        if base is None:
+            return {}
+        today = self.cutoff.date()
+        counts = defaultdict(lambda: defaultdict(int))
+        for event in self.by_product[product_id]:
+            age = (today - event.event_time.date()).days
+            for days in (1, 7, 30):
+                if 0 <= age < days:
+                    counts[days][event.event_type] += 1
+        views_7d = counts[7]["view"]
+        first = base["first_seen"]
+        return {**base,
+                "views_1d": counts[1]["view"], "views_7d": views_7d, "views_30d": counts[30]["view"],
+                "carts_7d": counts[7]["cart"], "purchases_7d": counts[7]["purchase"],
+                "purchases_30d": counts[30]["purchase"],
+                "purchase_view_ratio": counts[7]["purchase"] / max(views_7d, 1),
+                "age_days": max((self.cutoff - first).total_seconds() / 86400, 0)}

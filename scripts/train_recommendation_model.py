@@ -10,11 +10,10 @@ from pathlib import Path
 
 def run_cli(*arguments):
     command = [sys.executable, "-m", "recommendation.cli", *map(str, arguments)]
-    completed = subprocess.run(command, text=True, capture_output=True)
+    # stderr is inherited so training progress shows live; stdout carries the JSON result.
+    completed = subprocess.run(command, text=True, stdout=subprocess.PIPE)
     if completed.stdout:
         print(completed.stdout, end="")
-    if completed.stderr:
-        print(completed.stderr, end="", file=sys.stderr)
     if completed.returncode:
         raise SystemExit(completed.returncode)
     for line in reversed(completed.stdout.splitlines()):
