@@ -58,6 +58,9 @@ def wait_for_silver(spark, seconds):
 
 
 def aggregate_daily(df):
+    # purchase_value sums Silver's price. For the direct Kafka path (and the
+    # Kaggle CSV) that is the unit price of one item, which equals revenue only
+    # while quantity is 1. The Oracle path stores the order total in price.
     count_type = lambda event_type: F.sum(
         F.when(F.col("event_type") == event_type, 1).otherwise(0)
     ).cast("long")
@@ -102,7 +105,13 @@ def write_batch(batch_df, batch_id):
             return
 
         spark = batch_df.sparkSession
-        silver = spark.read.format("delta").load(str(SILVER_PATH))
+        # Silver is partitioned by event_month, not event_date. Filtering on the
+        # months of the touched keys lets Spark skip every other partition
+        # instead of scanning the whole table for each micro-batch.
+        months = [row["month"] for row in affected.select(
+            F.date_format("event_date", "yyyy-MM").alias("month")).distinct().collect()]
+        silver = (spark.read.format("delta").load(str(SILVER_PATH))
+                  .filter(F.col("event_month").isin(months)))
         selected = silver.join(
             F.broadcast(affected), ["event_date", "product_id"], "inner"
         )

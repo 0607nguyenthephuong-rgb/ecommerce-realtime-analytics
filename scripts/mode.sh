@@ -19,7 +19,7 @@ PYTHON_BIN="${PYTHON_BIN:-python}"
 preflight() {
     if ! "$PYTHON_BIN" -c 'import oracledb' >/dev/null 2>&1; then
         echo "ERROR: $PYTHON_BIN cannot import oracledb." >&2
-        echo "Activate the ecommerce env or set PYTHON_BIN=/home/quyen/miniforge3/envs/ecommerce/bin/python" >&2
+        echo "Activate the project virtualenv (source .venv/bin/activate) or set PYTHON_BIN=/path/to/python" >&2
         exit 1
     fi
     local network="${ECOMMERCE_DOCKER_NETWORK:-${ECOMMERCE_COMPOSE_PROJECT:-ecommerce-realtime-analytics}_default}"

@@ -180,7 +180,7 @@ ECOMMERCE_DATA_DIR=data/clean bash scripts/run_producer.sh \
     --max-events 1000000 --speed 100000 --decline-rate 0.05
 
 # B. Realtime demo + CEP
-PYTHON_BIN=/home/quyen/miniforge3/envs/ecommerce/bin/python bash scripts/mode.sh demo
+PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/mode.sh demo
 python scripts/gen_demo_traffic.py --rate 5 --decline-pct 20 --card-testing-every 30
 
 # C. Maintenance

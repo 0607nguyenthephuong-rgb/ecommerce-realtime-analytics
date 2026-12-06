@@ -53,14 +53,14 @@ Mọi đơn hàng/thanh toán được ghi vào Oracle trước, kèm một dòn
 |---|---|---|
 | [`streaming/bronze_ingestion.py`](streaming/bronze_ingestion.py) | Kafka → tầng thô (Parquet, hoặc Delta nếu bật) kèm topic/partition/offset | đổi nơi/định dạng lưu thô |
 | [`streaming/silver_ingestion.py`](streaming/silver_ingestion.py) | Parse, kiểm tra từng trường, `dropDuplicates(event_id)`, `MERGE` vào Delta (bật CDF); dòng lỗi → quarantine | đổi luật hợp lệ/khử trùng |
-| [`streaming/gold_ingestion.py`](streaming/gold_ingestion.py) | Gộp theo ngày × sản phẩm: view/cart/purchase, `unique_users`, doanh thu | thêm chỉ số tổng hợp |
+| [`streaming/gold_ingestion.py`](streaming/gold_ingestion.py) | Gộp theo ngày × sản phẩm: view/cart/purchase, `unique_users`, doanh thu (chỉ đọc các phân vùng tháng liên quan; `purchase_value` = tổng `price`, đúng nghĩa doanh thu khi quantity = 1) | thêm chỉ số tổng hợp |
 | [`scripts/run_pipeline.sh`](scripts/run_pipeline.sh) | Chạy cả 3 job Spark (+ relay Oracle nếu không ở chế độ direct) | đổi trigger, bộ nhớ Spark |
 | [`scripts/run_online_pipeline.sh`](scripts/run_online_pipeline.sh) | Như trên nhưng đường Kafka trực tiếp, tắt Oracle cho đỡ RAM | |
-| [`scripts/compact.sh`](scripts/compact.sh) | Gộp file nhỏ, xóa phiên bản cũ của Delta (mặc định giữ 7 ngày) | |
-| [`scripts/compact_job.py`](scripts/compact_job.py) | Job Spark thực thi việc trên (OPTIMIZE/VACUUM) | |
-| [`scripts/dq_checks.py`](scripts/dq_checks.py) | Kiểm tra chất lượng dữ liệu lakehouse, lỗi thì thoát mã 1 | thêm quy tắc chất lượng |
-| [`scripts/replay_quarantine.py`](scripts/replay_quarantine.py) | Xem thống kê, xuất, phát lại các dòng bị cách ly | |
-| [`scripts/history_server.sh`](scripts/history_server.sh) | Bật Spark History Server để xem các batch | |
+| [`scripts/compact.sh`](scripts/compact.sh) | Gộp file nhỏ, xóa phiên bản cũ của Delta (mặc định giữ 7 ngày; dưới 168 giờ bị từ chối trừ khi đặt `ECOMMERCE_ALLOW_SHORT_RETENTION=1`) | |
+| [`scripts/compact_job.py`](scripts/compact_job.py) | Job Spark thực thi việc trên (OPTIMIZE/VACUUM) cho Silver, Gold và quarantine | |
+| [`scripts/dq_checks.py`](scripts/dq_checks.py) | Kiểm tra chất lượng lakehouse (có đối chiếu Bronze→Silver, tỉ lệ quarantine, `--wait-seconds` cho Gold đuổi kịp Silver), lỗi thì thoát mã 1 | thêm quy tắc chất lượng |
+| [`scripts/replay_quarantine.py`](scripts/replay_quarantine.py) | Xem thống kê, xuất (đọc dần, không nạp hết vào RAM), phát lại các dòng bị cách ly | |
+| [`scripts/history_server.sh`](scripts/history_server.sh) | Bật Spark History Server để xem các batch (tự tìm Spark trong /opt/spark hoặc gói pyspark của venv) | |
 | [`notebooks/inspect_lakehouse.ipynb`](notebooks/inspect_lakehouse.ipynb) | Notebook chỉ-đọc xem Bronze/Silver/Gold (12 cell) | |
 | [`tests/conftest.py`](tests/conftest.py) | Chuẩn bị Spark + Delta cho pytest | |
 | [`tests/test_silver_pipeline.py`](tests/test_silver_pipeline.py) | Kiểm tra parse Silver và ghi an toàn khi retry | |

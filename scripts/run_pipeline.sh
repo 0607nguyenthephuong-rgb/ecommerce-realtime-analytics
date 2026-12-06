@@ -19,6 +19,7 @@ BOOTSTRAP="${ECOMMERCE_BOOTSTRAP_SERVERS:-localhost:9092}"
 BRONZE_TRIGGER_SECONDS="${ECOMMERCE_BRONZE_TRIGGER_SECONDS:-10}"
 SILVER_TRIGGER_SECONDS="${ECOMMERCE_SILVER_TRIGGER_SECONDS:-20}"
 GOLD_TRIGGER_SECONDS="${ECOMMERCE_GOLD_TRIGGER_SECONDS:-30}"
+PYTHON_BIN="${PYTHON_BIN:-python}"
 SPARK_MASTER="${ECOMMERCE_SPARK_MASTER:-local[1]}"
 SPARK_DRIVER_MEMORY="${ECOMMERCE_SPARK_DRIVER_MEMORY:-1g}"
 # The legacy Oracle path is kept available, but the default online path can
@@ -178,7 +179,7 @@ if [[ "$DIRECT_KAFKA" != "1" ]]; then
     # Committed Oracle outbox relay (legacy payments path)
     # =====================================================
     echo "Starting Oracle Outbox Relay..."
-    python -m producer.oracle_producer \
+    "$PYTHON_BIN" -m producer.oracle_producer \
         --bootstrap-servers "$BOOTSTRAP" \
         --batch-size "${ECOMMERCE_OUTBOX_BATCH_SIZE:-5000}" \
         > "$LOG_DIR/oracle_outbox.log" 2>&1 &
