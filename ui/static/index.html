@@ -5,18 +5,22 @@
 <link rel="stylesheet" href="/static/style.css">
 </head><body>
 <nav>
- <div class="brand">Ecommerce Data Platform</div><div class="brand-sub">Demo hệ thống phân tích và gợi ý</div>
- <a class="item" href="#/overview" data-p="overview"><i>1</i>Kiến trúc tổng quan</a>
- <a class="item" href="#/realtime" data-p="realtime"><i>2</i>Luồng 1 · Realtime</a>
- <a class="item" href="#/reco" data-p="reco"><i>3</i>Luồng 2 · Gợi ý</a>
- <a class="item" href="#/model" data-p="model"><i>4</i>Mô hình và đánh giá</a>
- <a class="item" href="#/data" data-p="data"><i>5</i>Dữ liệu và lakehouse</a>
- <a class="item" href="#/ops" data-p="ops"><i>6</i>Vận hành</a>
+ <div class="navhead">
+  <div class="brand-wrap"><div class="brand">Ecommerce Data Platform</div><div class="brand-sub">Demo hệ thống phân tích và gợi ý</div></div>
+  <button id="nav-toggle" class="icon-btn" type="button" data-label="Mở rộng thanh bên" aria-label="Đóng / mở thanh bên">☰</button>
+ </div>
+ <a class="item" href="#/overview" data-p="overview" data-label="Kiến trúc tổng quan"><i>1</i><span>Kiến trúc tổng quan</span></a>
+ <a class="item" href="#/realtime" data-p="realtime" data-label="Luồng 1 · Realtime"><i>2</i><span>Luồng 1 · Realtime</span></a>
+ <a class="item" href="#/reco" data-p="reco" data-label="Luồng 2 · Gợi ý"><i>3</i><span>Luồng 2 · Gợi ý</span></a>
+ <a class="item" href="#/model" data-p="model" data-label="Mô hình và đánh giá"><i>4</i><span>Mô hình và đánh giá</span></a>
+ <a class="item" href="#/data" data-p="data" data-label="Dữ liệu và lakehouse"><i>5</i><span>Dữ liệu và lakehouse</span></a>
+ <a class="item" href="#/ops" data-p="ops" data-label="Vận hành"><i>6</i><span>Vận hành</span></a>
  <div class="navfoot">
-  <button id="theme" class="sm">◐ Sáng / tối</button>
+  <button id="theme" class="sm theme-btn" data-label="Sáng / tối"><i>◐</i><span>Sáng / tối</span></button>
  </div>
 </nav>
-<header class="top"><div><h1 id="title"></h1><div class="sub" id="subtitle"></div></div><div class="spacer"></div><span class="sub" id="upd"></span></header>
+<div id="nav-backdrop" class="nav-backdrop"></div>
+<header class="top"><button id="mob-toggle" class="icon-btn mob-only" type="button" aria-label="Mở thanh bên">☰</button><div><h1 id="title"></h1><div class="sub" id="subtitle"></div></div><div class="spacer"></div><span class="sub" id="upd"></span></header>
 <main id="view"></main>
 <script src="/static/core.js"></script>
 <script src="/static/overview.js"></script>

@@ -76,4 +76,10 @@ async function go(){
  $('#upd').textContent='';}
 window.addEventListener('hashchange',go);
 $('#theme').onclick=()=>{const r=document.documentElement,d=r.dataset.theme?r.dataset.theme=='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=d?'light':'dark';if(PAGES[current]&&PAGES[current].refresh)PAGES[current].refresh().catch(()=>{})};
+const isMob=()=>matchMedia('(max-width:800px)').matches;
+if(localStorage.getItem('navCollapsed')==='1')document.body.classList.add('nav-collapsed');
+$('#nav-toggle').onclick=()=>{if(isMob()){document.body.classList.remove('nav-open')}else{const c=document.body.classList.toggle('nav-collapsed');localStorage.setItem('navCollapsed',c?'1':'0')}};
+$('#mob-toggle').onclick=()=>document.body.classList.toggle('nav-open');
+$('#nav-backdrop').onclick=()=>document.body.classList.remove('nav-open');
+document.querySelectorAll('nav a.item').forEach(a=>a.addEventListener('click',()=>document.body.classList.remove('nav-open')));
 window.addEventListener('load',go);
