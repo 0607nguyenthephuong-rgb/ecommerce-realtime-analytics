@@ -11,10 +11,10 @@ for _ in $(seq 1 30); do
 done
 docker exec -i ecommerce-postgres psql -v ON_ERROR_STOP=1 -U ecommerce -d ecommerce \
   < deploy/postgres/init/02_recommendation_tables.sql
-for topic in ecommerce.reco.session_snapshots ecommerce.reco.closed_sessions \
-             ecommerce.reco.trending_snapshots ecommerce.reco.late_events; do
+# closed_sessions và late_events không còn được job Flink ghi (không ai đọc);
+# sự kiện muộn/không hợp lệ được ghi cảnh báo trong log của job.
+for topic in ecommerce.reco.session_snapshots ecommerce.reco.trending_snapshots; do
   retention=604800000
-  if [[ "$topic" == ecommerce.reco.late_events ]]; then retention=1209600000; fi
   docker exec kafka /opt/kafka/bin/kafka-topics.sh \
     --bootstrap-server kafka:19092 --create --if-not-exists \
     --topic "$topic" --partitions 3 --replication-factor 1 \

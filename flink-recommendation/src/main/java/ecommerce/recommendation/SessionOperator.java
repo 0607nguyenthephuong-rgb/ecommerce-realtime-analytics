@@ -13,6 +13,9 @@ import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.Collector;
 import org.apache.flink.util.OutputTag;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -25,8 +28,7 @@ import java.util.Set;
 
 /** User-keyed event-time sessions. Recompute of one revisable user buffer is exact under late bridges. */
 public class SessionOperator extends KeyedProcessFunction<Long, EventData, String> {
-    public static final OutputTag<String> CLOSED = new OutputTag<String>("closed-sessions") {};
-    public static final OutputTag<String> LATE = new OutputTag<String>("late-events") {};
+    private static final Logger LOG = LoggerFactory.getLogger(SessionOperator.class);
     public static final OutputTag<EventData> ACCEPTED = new OutputTag<EventData>("accepted-events") {};
     // These three mirror configs/recommendation.yaml (session.gap_minutes,
     // session.allowed_lateness_minutes, session.snapshot_interval_seconds).
@@ -43,6 +45,7 @@ public class SessionOperator extends KeyedProcessFunction<Long, EventData, Strin
     private transient ValueState<Long> revision;
     private transient ValueState<Long> nextEmit;
     private transient ValueState<String> currentKey;
+    private transient ValueState<Long> maxTime;
 
     public SessionOperator(long epoch) { this.epoch = epoch; }
 
@@ -51,33 +54,51 @@ public class SessionOperator extends KeyedProcessFunction<Long, EventData, Strin
         revision = getRuntimeContext().getState(new ValueStateDescriptor<>("revision", Long.class));
         nextEmit = getRuntimeContext().getState(new ValueStateDescriptor<>("next-emit", Long.class));
         currentKey = getRuntimeContext().getState(new ValueStateDescriptor<>("current-key", String.class));
+        maxTime = getRuntimeContext().getState(new ValueStateDescriptor<>("max-time", Long.class));
+    }
+
+    private long currentRevision() throws Exception {
+        return revision.value() == null ? 0L : revision.value();
+    }
+
+    /** One timer per minute instead of one per event; closing may lag by under a minute of event time. */
+    static long closeTimer(long eventTime) {
+        long due = eventTime + GAP + LATENESS + 1;
+        return (due + 59_999) / 60000 * 60000;
+    }
+
+    /** True when the event just extends the newest open session, so its key cannot change. */
+    static boolean extendsCurrentSession(Long newest, long eventTime, boolean hasCurrent) {
+        return hasCurrent && newest != null && eventTime > newest && eventTime - newest <= GAP;
     }
 
     @Override public void processElement(EventData event, Context ctx, Collector<String> out) throws Exception {
         long watermark = ctx.timerService().currentWatermark();
         if (watermark != Long.MIN_VALUE && event.eventTime + GAP + LATENESS < watermark) {
-            ctx.output(LATE, late(event, "beyond_revisable_watermark"));
+            LOG.warn("Bỏ qua sự kiện muộn {} của user {}: beyond_revisable_watermark", event.eventId, event.userId);
             return;
         }
         String old = events.get(event.eventId);
         if (old != null) {
             if (!JSON.readValue(old, EventData.class).raw.equals(event.raw))
-                ctx.output(LATE, late(event, "conflicting_duplicate_id"));
+                LOG.warn("Bỏ qua sự kiện {} của user {}: conflicting_duplicate_id", event.eventId, event.userId);
             return;
         }
         events.put(event.eventId, JSON.writeValueAsString(event));
         ctx.output(ACCEPTED, event);
-        long nextRevision = revision.value() == null ? 1 : revision.value() + 1;
+        long nextRevision = currentRevision() + 1;
         revision.update(nextRevision);
-        ctx.timerService().registerEventTimeTimer(event.eventTime + GAP + LATENESS + 1);
-        List<List<EventData>> sessions = sessions();
-        String newKey = sessions.isEmpty() ? null : sessionKey(sessions.get(sessions.size() - 1));
+        ctx.timerService().registerEventTimeTimer(closeTimer(event.eventTime));
         String previous = currentKey.value();
-        if (previous != null && !previous.equals(newKey)) {
-            ctx.output(CLOSED, closed(previous, event.userId, nextRevision, "replaced"));
-            out.collect(tombstone(previous, event.userId, nextRevision));
+        // Đường nhanh: sự kiện nối tiếp phiên mới nhất thì khóa phiên không đổi, khỏi sắp xếp lại cả buffer.
+        if (!extendsCurrentSession(maxTime.value(), event.eventTime, previous != null)) {
+            List<List<EventData>> sessions = sessions();
+            String newKey = sessions.isEmpty() ? null : sessionKey(sessions.get(sessions.size() - 1));
+            if (previous != null && !previous.equals(newKey))
+                out.collect(tombstone(previous, event.userId, nextRevision));
+            currentKey.update(newKey);
         }
-        currentKey.update(newKey);
+        if (maxTime.value() == null || event.eventTime > maxTime.value()) maxTime.update(event.eventTime);
         if (nextEmit.value() == null) {
             long at = ctx.timerService().currentProcessingTime() + EMIT_EVERY;
             nextEmit.update(at);
@@ -91,7 +112,7 @@ public class SessionOperator extends KeyedProcessFunction<Long, EventData, Strin
                 nextEmit.clear();
                 List<List<EventData>> groups = sessions();
                 if (!groups.isEmpty()) out.collect(snapshot(groups.get(groups.size() - 1),
-                    revision.value(), ctx.timerService().currentWatermark()));
+                    currentRevision(), ctx.timerService().currentWatermark()));
             }
             return;
         }
@@ -102,9 +123,8 @@ public class SessionOperator extends KeyedProcessFunction<Long, EventData, Strin
             EventData last = group.get(group.size() - 1);
             if (watermark <= last.eventTime + GAP + LATENESS) continue;
             String key = sessionKey(group);
-            ctx.output(CLOSED, closed(key, last.userId, revision.value(), "final"));
             if (key.equals(currentKey.value())) {
-                out.collect(tombstone(key, last.userId, revision.value()));
+                out.collect(tombstone(key, last.userId, currentRevision()));
                 currentKey.clear();
             }
             for (EventData event : group) removeIds.add(event.eventId);
@@ -211,23 +231,6 @@ public class SessionOperator extends KeyedProcessFunction<Long, EventData, Strin
         ObjectNode node = JSON.createObjectNode();
         node.put("user_id", user); node.put("session_key", key); node.put("epoch", epoch);
         node.put("revision", rev); node.put("status", "tombstone");
-        return JSON.writeValueAsString(node);
-    }
-
-    private String closed(String key, long user, long rev, String status) throws Exception {
-        ObjectNode node = JSON.createObjectNode();
-        node.put("user_id", user); node.put("session_key", key); node.put("epoch", epoch);
-        node.put("revision", rev); node.put("status", status);
-        return JSON.writeValueAsString(node);
-    }
-
-    private String late(EventData event, String reason) throws Exception {
-        ObjectNode node = JSON.createObjectNode();
-        node.put("user_id", event.userId); node.put("event_id", event.eventId);
-        node.put("reason", reason); node.set("event", JSON.readTree(event.raw));
-        node.put("source_topic",event.sourceTopic);
-        node.put("source_partition",event.sourcePartition);
-        node.put("source_offset",event.sourceOffset);
         return JSON.writeValueAsString(node);
     }
 }

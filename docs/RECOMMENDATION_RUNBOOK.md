@@ -1,11 +1,11 @@
 # Recommendation runbook
 
-Run from this project directory with the `ecommerce` conda environment.
+Run from this project directory with the project virtual environment (`.venv`).
 The default lakehouse path is `./lakehouse`. Set `ECOMMERCE_LAKEHOUSE_ROOT`
 only when the lakehouse is in another directory:
 
 ```bash
-conda activate ecommerce
+source .venv/bin/activate
 python -m pip install -r requirements-recommendation.txt
 python -m recommendation.cli inspect --config configs/recommendation.yaml
 ```

@@ -162,13 +162,14 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 | File | Làm gì | Sửa khi |
 |---|---|---|
 | [`flink-recommendation/pom.xml`](flink-recommendation/pom.xml) | Maven: Flink 1.20.3, Kafka connector, RocksDB, Jackson, JUnit, shade tạo jar | đổi phiên bản/thư viện |
-| [`flink-recommendation/src/main/java/ecommerce/recommendation/RecommendationJob.java`](flink-recommendation/src/main/java/ecommerce/recommendation/RecommendationJob.java) | Điểm vào: Kafka source, parse, watermark 5 phút, nối các operator, sink 4 topic `ecommerce.reco.*` | đổi đường đi dữ liệu |
+| [`flink-recommendation/src/main/java/ecommerce/recommendation/RecommendationJob.java`](flink-recommendation/src/main/java/ecommerce/recommendation/RecommendationJob.java) | Điểm vào: Kafka source, parse, watermark 5 phút, nối các operator, sink 2 topic `ecommerce.reco.session_snapshots` / `trending_snapshots` (sự kiện muộn/không hợp lệ chỉ ghi log, không còn topic `closed_sessions`/`late_events`) | đổi đường đi dữ liệu |
 | [`flink-recommendation/src/main/java/ecommerce/recommendation/RawRecord.java`](flink-recommendation/src/main/java/ecommerce/recommendation/RawRecord.java) | Bản ghi thô (nội dung + topic/partition/offset) | |
-| [`flink-recommendation/src/main/java/ecommerce/recommendation/EventData.java`](flink-recommendation/src/main/java/ecommerce/recommendation/EventData.java) | Parse và kiểm tra JSON event | đổi trường event |
-| [`flink-recommendation/src/main/java/ecommerce/recommendation/SessionOperator.java`](flink-recommendation/src/main/java/ecommerce/recommendation/SessionOperator.java) | Session có thể sửa theo user: gap 30', lateness 5', snapshot 5s, tombstone | đổi luật session |
+| [`flink-recommendation/src/main/java/ecommerce/recommendation/EventData.java`](flink-recommendation/src/main/java/ecommerce/recommendation/EventData.java) | Parse và kiểm tra JSON event; nhận giờ ISO-8601 và dạng CSV `yyyy-MM-dd HH:mm:ss UTC`; danh mục = `category_id`, thiếu thì `category_code` (khớp phía Python) | đổi trường event |
+| [`flink-recommendation/src/main/java/ecommerce/recommendation/SessionOperator.java`](flink-recommendation/src/main/java/ecommerce/recommendation/SessionOperator.java) | Session có thể sửa theo user: gap 30', lateness 5', snapshot 5s, tombstone; mỗi phút gộp một timer đóng phiên, đường nhanh khi sự kiện nối tiếp phiên mới nhất (không sắp xếp lại buffer) | đổi luật session |
 | [`flink-recommendation/src/main/java/ecommerce/recommendation/TrendingOperator.java`](flink-recommendation/src/main/java/ecommerce/recommendation/TrendingOperator.java) | Bucket phút, top 50 trong 60 phút (global và theo category) | đổi cửa sổ/trọng số |
-| [`flink-recommendation/src/test/java/ecommerce/recommendation/SessionOperatorTest.java`](flink-recommendation/src/test/java/ecommerce/recommendation/SessionOperatorTest.java) | 2 test: biên 30 phút, event muộn bắc cầu 2 session | |
-| [`recommendation/projection_consumer.py`](recommendation/projection_consumer.py) | Đọc `session_snapshots`/`trending_snapshots` → upsert vào `reco_rt_session`, `reco_rt_trending` | |
+| [`flink-recommendation/src/test/java/ecommerce/recommendation/SessionOperatorTest.java`](flink-recommendation/src/test/java/ecommerce/recommendation/SessionOperatorTest.java) | 4 test: biên 30 phút, event muộn bắc cầu 2 session, gộp timer theo phút, điều kiện đường nhanh | |
+| [`flink-recommendation/src/test/java/ecommerce/recommendation/EventDataTest.java`](flink-recommendation/src/test/java/ecommerce/recommendation/EventDataTest.java) | 3 test: hai định dạng giờ, khóa danh mục, loại sự kiện sai | |
+| [`recommendation/projection_consumer.py`](recommendation/projection_consumer.py) | Đọc `session_snapshots`/`trending_snapshots` → upsert vào `reco_rt_session`, `reco_rt_trending`; tin hỏng/thiếu trường bị bỏ qua có log, mất kết nối Postgres thì nối lại và thử lại, epoch lớn hơn epoch đang chạy thì chờ | [`tests/recommendation/test_projection_consumer.py`](tests/recommendation/test_projection_consumer.py) |
 
 # CHƯƠNG 10. Sổ tay và tài liệu
 
@@ -179,15 +180,15 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 | [`docs/ARCHITECTURE_REPORT.md`](docs/ARCHITECTURE_REPORT.md) | Báo cáo kiến trúc: mục tiêu, phase, đo đạc, đánh đổi, nhật ký sự cố, runbook |
 | [`docs/RECOMMENDATION_IMPLEMENTATION.md`](docs/RECOMMENDATION_IMPLEMENTATION.md) | Luồng dữ liệu gợi ý, **trạng thái và giới hạn**, hợp đồng cốt lõi |
 | [`docs/RECOMMENDATION_RUNBOOK.md`](docs/RECOMMENDATION_RUNBOOK.md) | Sổ vận hành gợi ý: train, publish, online, lịch, vòng đời model |
-| [`Recommendation_Implementation_Spec_Codex.md`](Recommendation_Implementation_Spec_Codex.md) | Đặc tả tiếng Việt 1.177 dòng (nguồn yêu cầu của phần gợi ý) |
-| [`checkpoint.pptx`](checkpoint.pptx) | Slide báo cáo checkpoint (chưa đọc nội dung) |
+| [`Recommendation_Implementation_Spec_Codex.md`](Recommendation_Implementation_Spec_Codex.md) | Đặc tả tiếng Việt 1.177 dòng (nguồn yêu cầu của phần gợi ý); đã đánh dấu là tài liệu lịch sử |
+| [`checkpoint.pptx`](checkpoint.pptx) | Slide checkpoint cũ (13 slide: Oracle, outbox, Bronze/Silver/Gold, demo mẫu); không nói về hệ gợi ý; giữ nguyên |
 
 # CHƯƠNG 11. File có trên máy nhưng không nằm trong Git
 
 | Đường dẫn | Là gì |
 |---|---|
 | [`.github/modernize/java-upgrade/.gitignore`](.github/modernize/java-upgrade/.gitignore) | Của công cụ nâng cấp Java (bị ignore) |
-| [`.github/modernize/java-upgrade/hooks/scripts/recordToolUse.sh`](.github/modernize/java-upgrade/hooks/scripts/recordToolUse.sh) | Hook ghi lại việc dùng tool của công cụ đó (bản shell, chưa đọc) |
+| [`.github/modernize/java-upgrade/hooks/scripts/recordToolUse.sh`](.github/modernize/java-upgrade/hooks/scripts/recordToolUse.sh) | Hook ghi lại việc dùng tool của công cụ đó (bản shell; chỉ ghi lệnh terminal vào file JSONL cạnh nó, không gọi mạng; cả `.github/` bị ignore) |
 | [`.github/modernize/java-upgrade/hooks/scripts/recordToolUse.ps1`](.github/modernize/java-upgrade/hooks/scripts/recordToolUse.ps1) | Bản PowerShell của hook trên |
 | [`flink-recommendation/target/`](flink-recommendation/target/) | Kết quả build Maven (jar, class, báo cáo test); sinh lại bằng `mvn package` |
 | [`recommendation/__pycache__/`](recommendation/__pycache__/) | Cache bytecode Python |

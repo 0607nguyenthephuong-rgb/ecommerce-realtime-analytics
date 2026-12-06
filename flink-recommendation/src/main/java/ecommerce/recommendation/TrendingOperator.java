@@ -64,6 +64,7 @@ public class TrendingOperator extends KeyedProcessFunction<String, TrendingOpera
     @Override public void onTimer(long at, OnTimerContext ctx, Collector<String> out) throws Exception {
         if (nextEmit.value() == null || nextEmit.value() != at) return;
         nextEmit.clear();
+        if (dataClock.value() == null) return;
         long latest=dataClock.value();
         long oldest=latest / 60000 - 59;
         Map<Long,Double> scores=new HashMap<>();

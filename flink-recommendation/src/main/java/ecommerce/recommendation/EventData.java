@@ -3,7 +3,10 @@ package ecommerce.recommendation;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.Serializable;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 
 public class EventData implements Serializable {
     public String eventId;
@@ -18,18 +21,36 @@ public class EventData implements Serializable {
     public int sourcePartition;
     public long sourceOffset;
 
+    private static final DateTimeFormatter CSV_TIME=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'");
+
     public EventData() {}
+
+    /** Accepts ISO-8601 with an offset (Kafka replay) and the raw CSV form "yyyy-MM-dd HH:mm:ss UTC". */
+    static long parseTime(String text) {
+        String value=text.trim();
+        if (value.endsWith("UTC") && value.length() > 10 && value.charAt(10) == ' ')
+            return LocalDateTime.parse(value,CSV_TIME).toInstant(ZoneOffset.UTC).toEpochMilli();
+        return OffsetDateTime.parse(value).toInstant().toEpochMilli();
+    }
+
+    private static String text(JsonNode node,String field) {
+        if (!node.hasNonNull(field)) return null;
+        String value=node.path(field).asText().trim();
+        return value.isEmpty() ? null : value;
+    }
 
     public static EventData parse(String raw) throws Exception {
         JsonNode node = new ObjectMapper().readTree(raw);
         EventData event = new EventData();
         event.eventId = node.path("event_id").asText();
-        event.eventTime = OffsetDateTime.parse(node.path("event_time").asText()).toInstant().toEpochMilli();
+        event.eventTime = parseTime(node.path("event_time").asText());
         event.eventType = node.path("event_type").asText();
         event.userId = Long.parseLong(node.path("user_id").asText());
         event.productId = Long.parseLong(node.path("product_id").asText());
-        event.category = node.hasNonNull("category_id") ? node.path("category_id").asText() : null;
-        event.brand = node.hasNonNull("brand") ? node.path("brand").asText() : null;
+        // Cùng khóa danh mục với phía Python: category_id, nếu thiếu thì category_code.
+        String category = text(node, "category_id");
+        event.category = category != null ? category : text(node, "category_code");
+        event.brand = text(node, "brand");
         event.raw = raw;
         if (event.eventId.isEmpty() || event.userId <= 0 || event.productId <= 0 ||
             !(event.eventType.equals("view") || event.eventType.equals("cart") ||

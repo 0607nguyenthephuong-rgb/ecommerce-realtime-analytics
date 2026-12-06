@@ -34,7 +34,7 @@ an idempotency ledger so the same event does not update the session twice.
 
 ```text
 ecommerce/
-├── data/                 # Local input CSV files (not tracked by Git)
+├── data/                 # Local input CSV files, e.g. 2019-Oct.csv / 2019-Nov.csv from Kaggle (not tracked by Git)
 ├── examples/             # Small sample CSV for a quick run
 ├── ingestion/            # Optional legacy Oracle payment simulation
 ├── notebooks/            # Read-only Bronze, Silver, and Gold inspection
@@ -45,7 +45,7 @@ ecommerce/
 ├── configs/              # Recommendation settings
 ├── deploy/               # PostgreSQL migration and Flink configuration
 ├── scripts/              # Pipeline, producer, recommendation commands
-├── tests/                # Pipeline and payment checks
+├── tests/                # Pipeline, payment and recommendation checks
 ├── lakehouse/            # Generated tables and streaming checkpoints
 ├── logs/                 # Generated job logs
 ├── docker-compose.yml    # Kafka, PostgreSQL, optional Oracle and Flink profile
@@ -62,7 +62,7 @@ The first command trains the model and builds the initial product/candidate
 catalogue from the first CSV month. The second command runs one API process.
 
 ```bash
-conda activate ecommerce
+python3 -m venv .venv && source .venv/bin/activate   # once; later: source .venv/bin/activate
 python -m pip install -r requirements.txt -r requirements-recommendation.txt
 bash scripts/train_simple_recommendation.sh
 bash scripts/run_simple_recommendation.sh
@@ -202,14 +202,14 @@ Oracle, Spark, and Flink are not started in this mode.
 
 ## Run the full simple streaming flow
 
-Run all commands from the repository root with the `ecommerce` conda
-environment active.
+Run all commands from the repository root with the project virtual environment
+(`.venv`, `source .venv/bin/activate`) active.
 
 ### One-time setup and training
 
 ```bash
-cd /mnt/c/Users/thaip/Desktop/ecommerce
-conda activate ecommerce
+cd /path/to/ecommerce-realtime-analytics
+source .venv/bin/activate
 
 # Only needed once for this environment.
 python -m pip install -r requirements.txt -r requirements-recommendation.txt
@@ -246,8 +246,8 @@ bash scripts/run_simple_recommendation.sh stop
 Open a second terminal:
 
 ```bash
-cd /mnt/c/Users/thaip/Desktop/ecommerce
-conda activate ecommerce
+cd /path/to/ecommerce-realtime-analytics
+source .venv/bin/activate
 
 # The earliest training month is excluded automatically.
 bash scripts/run_online_producer.sh --speed 100
@@ -305,16 +305,16 @@ LIMIT 20;
 ## Full analytics pipeline (optional)
 
 Use WSL or Linux with Docker Compose, Java for local Spark, Spark 3.5.8
-(`spark-submit` on `PATH`), Maven 3.9+, and the `ecommerce` conda environment.
+(`spark-submit` on `PATH`), Maven 3.9+, and the project virtual environment (`.venv`).
 Run commands from the repository root. The Flink service uses the
 `recommendation` Compose profile; Spark runs on the WSL host. Install both
 dependency sets once:
 
 ```bash
-conda activate ecommerce
+source .venv/bin/activate
 python -m pip install -r requirements.txt -r requirements-recommendation.txt
-export PYSPARK_PYTHON="$CONDA_PREFIX/bin/python"
-export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
+export PYSPARK_PYTHON="$VIRTUAL_ENV/bin/python"
+export PYSPARK_DRIVER_PYTHON="$VIRTUAL_ENV/bin/python"
 docker compose up -d kafka postgres
 ```
 
@@ -322,7 +322,7 @@ PostgreSQL is exposed to the WSL host on `127.0.0.1:5433`; Docker services
 use `postgres:5432` internally. This avoids a collision with a local host
 PostgreSQL that commonly occupies port 5432.
 
-Repeat the `conda activate` and two `PYSPARK_*` exports in each new terminal
+Repeat the `source .venv/bin/activate` and two `PYSPARK_*` exports in each new terminal
 that runs Spark.
 
 ### 1. Reserve the first CSV month for offline model training
@@ -365,7 +365,7 @@ to Kafka. `run_online_producer.sh` excludes the same earliest training CSV, so
 with the included data it starts from `2019-Nov.csv`:
 
 ```bash
-conda activate ecommerce
+source .venv/bin/activate
 bash scripts/run_online_producer.sh --speed 100000
 ```
 
@@ -392,9 +392,9 @@ the Spark backfill has room. Activate the environment in a new terminal and
 inspect the Silver version, date range, and row count:
 
 ```bash
-conda activate ecommerce
-export PYSPARK_PYTHON="$CONDA_PREFIX/bin/python"
-export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
+source .venv/bin/activate
+export PYSPARK_PYTHON="$VIRTUAL_ENV/bin/python"
+export PYSPARK_DRIVER_PYTHON="$VIRTUAL_ENV/bin/python"
 python -m recommendation.cli inspect
 bash scripts/setup_recommendation.sh
 ```
@@ -499,14 +499,14 @@ jobs running.
 Open [`notebooks/inspect_lakehouse.ipynb`](notebooks/inspect_lakehouse.ipynb) in VS Code with the `ecommerce` Python kernel. The notebook reads Bronze as Parquet and Silver/Gold as Delta tables, then shows schemas, row counts, sample records, and Parquet file paths. It does not write to the lakehouse. One-time kernel setup, if needed:
 
 ```bash
-conda activate ecommerce
+source .venv/bin/activate
 python -m pip install ipykernel
 python -m ipykernel install --user --name ecommerce --display-name "Python (ecommerce)"
 ```
 
 ## Script guide
 
-Run these commands from the project root, after activating the conda environment:
+Run these commands from the project root, after activating the virtual environment (`source .venv/bin/activate`):
 
 | Script | When to run it |
 | --- | --- |
@@ -554,3 +554,12 @@ The recommendation implementation and scale limits are documented in
 wiring without changing existing services or lakehouse data, run
 `bash scripts/smoke_recommendation.sh` after installing the recommendation
 dependencies.
+
+## Operating notes
+
+- **Tests:** `python -m pip install -r requirements-test.txt`, then `python -m pytest tests/`. Oracle and Postgres integration tests skip themselves when the service or `RECO_TEST_POSTGRES_DSN` is missing. The Java part is tested with `cd flink-recommendation && mvn -o package`.
+- **Worker and API:** `RECO_DB_POOL_MAX` (API connection pool, default 10) and `RECO_WORKER_COMMIT_EVERY` (Kafka commit batch, default 50) are documented in `.env.example`.
+- **Retention:** `scripts/compact.sh` refuses a Delta retention shorter than 7 days unless `--allow-short-retention` is passed; run a recommendation refresh before the retention window ends. `scripts/materialize` keeps the active and previous bundle.
+- **Flink SQL (real-time dashboards):** `scripts/flink_submit.sh` renders the SQL with `scripts/render_flink_sql.py`, skips jobs that already run, and `scripts/prune_rt_tables.sh [HOURS]` trims the `rt_*` tables.
+- **Flink Java job:** invalid or too-late events are logged as warnings by the job; there are no `closed_sessions` / `late_events` topics any more.
+- **`checkpoint.pptx`** is a snapshot of the project at the course checkpoint (Oracle, outbox, Bronze/Silver/Gold). It does not describe the recommendation system.
