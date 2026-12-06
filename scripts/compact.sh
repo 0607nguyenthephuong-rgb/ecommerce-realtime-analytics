@@ -6,6 +6,8 @@
 #
 # Less than 168 hours is refused: Gold reads Silver's change feed, and if Gold is
 # stopped for longer than the retention, the files it still needs are deleted.
+# The incremental recommendation refresh needs the same history: it reads
+# Silver's change feed since the last published version.
 # To accept that risk (short demos only):
 #   ECOMMERCE_ALLOW_SHORT_RETENTION=1 bash scripts/compact.sh 48
 set -Eeuo pipefail

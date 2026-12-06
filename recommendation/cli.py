@@ -30,7 +30,11 @@ def paths():
 def writer_lock(root):
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".writer.lock").open("w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"another recommendation writer is running (lock {root / '.writer.lock'}); "
+                               "wait for it to finish and retry") from None
         try:
             yield
         finally:
@@ -49,7 +53,8 @@ def spark_session(name="recommendation-cli"):
 
 
 def ensure_pyspark():
-    """The project installs Spark outside the conda Python environment."""
+    """Make pyspark importable. The pip package in the virtualenv is used when
+    present; otherwise fall back to a standalone Spark in SPARK_HOME (/opt/spark)."""
     try:
         import pyspark  # noqa: F401
     except ModuleNotFoundError:

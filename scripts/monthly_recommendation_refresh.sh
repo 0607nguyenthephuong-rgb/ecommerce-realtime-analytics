@@ -3,7 +3,16 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 if [[ $# -lt 3 ]]; then
-  echo "usage: $0 AS_OF_UTC SOURCE_FRONTIER_UTC COMPLETED_CSV [--activate-model]" >&2
+  cat >&2 <<'USAGE'
+usage: monthly_recommendation_refresh.sh AS_OF_UTC SOURCE_FRONTIER_UTC COMPLETED_CSV [--activate-model]
+
+  AS_OF_UTC          new data cutoff, ISO time with timezone, e.g. 2019-12-01T00:00:00+00:00
+  SOURCE_FRONTIER    time up to which Silver is verified complete (must be >= AS_OF_UTC)
+  COMPLETED_CSV      the finished month's CSV, used to retrain the model
+  --activate-model   switch serving to the retrained model when it passes the NDCG gate
+
+Needs a previously published bundle (run a backfill + materialize first).
+USAGE
   exit 2
 fi
 AS_OF="$1"

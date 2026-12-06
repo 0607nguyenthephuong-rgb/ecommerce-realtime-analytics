@@ -104,17 +104,19 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 
 | File | Làm gì | Sửa khi |
 |---|---|---|
-| [`recommendation/simple_bootstrap.py`](recommendation/simple_bootstrap.py) | **Cách nhanh**: từ JSONL dựng sản phẩm, trending, neighbors, candidate theo category/brand, profile → PostgreSQL | đổi cách nạp catalogue ban đầu |
+| [`recommendation/simple_bootstrap.py`](recommendation/simple_bootstrap.py) | **Cách nhanh**: từ JSONL dựng sản phẩm (đếm view/cart/purchase theo cửa sổ 1/7/30 ngày tính ngược từ sự kiện cuối), trending, neighbors, candidate theo category/brand, profile → PostgreSQL. Đơn giản hơn đường Spark: mọi user có sự kiện đều "eligible", không có đặc trưng giá/mua lại; chạy sẽ thay toàn bộ catalogue kể cả `reco_rt_trending*` | đổi cách nạp catalogue ban đầu |
 | [`scripts/train_simple_recommendation.sh`](scripts/train_simple_recommendation.sh) | Lệnh một-phát: chuẩn bị → setup → train → bootstrap | |
 | [`recommendation/batch/__init__.py`](recommendation/batch/__init__.py) | Đánh dấu package | không cần |
 | [`recommendation/batch/runner.py`](recommendation/batch/runner.py) | **Cách đầy đủ**: Spark dựng bundle từ Silver cố định (session, profile, thống kê) | đổi feature batch |
 | [`recommendation/batch/incremental.py`](recommendation/batch/incremental.py) | Làm mới tăng dần bằng CDF, chỉ tính lại user/sản phẩm bị ảnh hưởng | |
 | [`recommendation/batch/profiles.py`](recommendation/batch/profiles.py) | Khung Spark cho affinity (decay) và giá | |
 | [`recommendation/batch/index.py`](recommendation/batch/index.py) | Dựng chỉ mục láng giềng bất biến từ bundle | |
-| [`recommendation/materialize.py`](recommendation/materialize.py) | Đẩy 1 bundle vào PostgreSQL trong **một transaction** | |
-| [`recommendation/scheduler.py`](recommendation/scheduler.py) | Làm mới theo giờ, chỉ tiến theo frontier người vận hành xác nhận | đổi lịch |
+| [`recommendation/materialize.py`](recommendation/materialize.py) | Đẩy 1 bundle vào PostgreSQL trong **một transaction**; sau khi đổi con trỏ active chỉ giữ bản active + 1 bản trước của neighbors và bundle trending | |
+| [`recommendation/scheduler.py`](recommendation/scheduler.py) | Làm mới theo giờ, chỉ tiến theo frontier người vận hành xác nhận; còn tồn đọng thì làm liên tục không ngủ, lỗi thì thử lại tăng dần (tối đa 5 lần) | đổi lịch |
 | [`recommendation/cli.py`](recommendation/cli.py) | Cửa vào dòng lệnh (`python -m recommendation.cli`): inspect, backfill, refresh, build-index, materialize, serve, schedule… | thêm lệnh vận hành |
 | [`scripts/monthly_recommendation_refresh.sh`](scripts/monthly_recommendation_refresh.sh) | Refresh → build-index → materialize → retrain theo tháng | |
+| [`tests/recommendation/test_simple_bootstrap.py`](tests/recommendation/test_simple_bootstrap.py) | Bộ đếm sản phẩm của cách nhanh phải cộng dồn và đúng cửa sổ ngày | |
+| [`tests/recommendation/test_scheduler.py`](tests/recommendation/test_scheduler.py) | Scheduler không ngủ khi còn tồn đọng, thử lại khi lỗi, báo lỗi CLI rõ ràng | |
 | [`tests/recommendation/test_incremental.py`](tests/recommendation/test_incremental.py) | Kiểm tra làm mới tăng dần == tính lại toàn bộ (cần Delta) | |
 | [`tests/recommendation/test_spark_semantics.py`](tests/recommendation/test_spark_semantics.py) | Spark phải khớp định nghĩa session chuẩn | |
 

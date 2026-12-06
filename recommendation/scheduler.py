@@ -15,7 +15,11 @@ def next_cutoff(last_as_of):
 
 def _command(*args):
     output = subprocess.run([sys.executable, "-m", "recommendation.cli", *map(str, args)],
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, text=True)
+    if output.returncode != 0:
+        # The CLI reports its error as JSON on stderr; show it instead of a bare exit code.
+        detail = (output.stderr.strip().splitlines() or ["no error output"])[-1]
+        raise RuntimeError(f"recommendation.cli {args[0]} failed (exit {output.returncode}): {detail}")
     return json.loads(output.stdout.strip().splitlines()[-1])
 
 
@@ -54,12 +58,32 @@ def cycle(config_path, root, frontier_file, postgres_dsn, dry_run=False):
 
 
 def serve(config_path, root, frontier_file, postgres_dsn, interval_minutes=60,
-          once=False, dry_run=False):
+          once=False, dry_run=False, max_failures=5):
+    """Publish hour after hour until caught up with the frontier, then poll.
+
+    After a published hour the next one starts immediately, so a backlog is
+    worked off at full speed; the loop only sleeps once there is nothing left to
+    publish. A failed cycle is retried with a growing delay, and the error is
+    raised after max_failures consecutive failures.
+    """
     if interval_minutes < 1:
         raise ValueError("interval_minutes must be positive")
+    failures = 0
     while True:
-        result = cycle(config_path, root, frontier_file, postgres_dsn, dry_run)
+        try:
+            result = cycle(config_path, root, frontier_file, postgres_dsn, dry_run)
+        except Exception as exc:
+            failures += 1
+            if once or failures >= max_failures:
+                raise
+            delay = min(60 * 2 ** failures, interval_minutes * 60)
+            print(json.dumps({"status": "failed", "error": str(exc), "failures": failures,
+                              "retry_in_seconds": delay}), flush=True)
+            time.sleep(delay)
+            continue
+        failures = 0
         print(json.dumps(result), flush=True)
         if once:
             return result
-        time.sleep(interval_minutes * 60)
+        if result["status"] != "published":
+            time.sleep(interval_minutes * 60)

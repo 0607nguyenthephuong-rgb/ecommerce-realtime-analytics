@@ -5,6 +5,10 @@ from the pinned snapshot. Derived tables are rebuilt from prior immutable
 state plus absolute affected rows. This is correctness-first: the derived
 tables are still rewritten, so large-volume hourly targets need further IO
 optimization.
+
+The change feed is read from the previously published Silver version. Run a
+refresh before scripts/compact.sh's retention (7 days by default) runs out: if
+the interval is vacuumed, refresh fails and a backfill is required.
 """
 import hashlib
 import json

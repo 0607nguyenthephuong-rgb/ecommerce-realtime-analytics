@@ -171,6 +171,8 @@ def materialize(bundle_path, postgres_dsn, index_path=None):
                             cursor.executemany("INSERT INTO reco_item_neighbors(index_version,source_item,target_item,rank,score,support) VALUES (%s,%s,%s,%s,%s,%s)", batch)
                     else:
                         index_version = None
+                    cursor.execute("SELECT active_bundle, active_index FROM reco_control WHERE singleton=true FOR UPDATE")
+                    previous_bundle, previous_index = cursor.fetchone()
                     cursor.execute("""UPDATE reco_control SET active_bundle=%s,
                         active_index=CASE WHEN data_as_of IS NOT NULL AND %s < data_as_of
                                           THEN %s ELSE COALESCE(%s,active_index) END,
@@ -179,6 +181,16 @@ def materialize(bundle_path, postgres_dsn, index_path=None):
                         data_as_of=%s,source_frontier=%s,updated_at=now() WHERE singleton=true""",
                                    (manifest["run_id"], active_at, index_version, index_version,
                                     active_at, active_at, datetime.fromisoformat(manifest["source_frontier"])))
+                    # Keep the active version and the one before it (quick rollback);
+                    # older neighbor indexes and bundle trending rows are dropped so
+                    # the tables do not grow with every hourly/daily publication.
+                    cursor.execute("SELECT active_bundle, active_index FROM reco_control WHERE singleton=true")
+                    active_bundle, active_index = cursor.fetchone()
+                    keep_bundles = sorted({b for b in (active_bundle, previous_bundle, manifest["run_id"]) if b})
+                    keep_indexes = sorted({i for i in (active_index, previous_index) if i})
+                    cursor.execute("DELETE FROM reco_bundle_trending WHERE bundle_version <> ALL(%s)", (keep_bundles,))
+                    if keep_indexes:
+                        cursor.execute("DELETE FROM reco_item_neighbors WHERE index_version <> ALL(%s)", (keep_indexes,))
                     cursor.execute("""INSERT INTO reco_pipeline_runs
                         (run_id,config_hash,source_version,data_as_of,state,manifest)
                         VALUES (%s,%s,%s,%s,'PUBLISHED',%s)

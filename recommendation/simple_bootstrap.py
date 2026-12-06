@@ -1,4 +1,14 @@
-"""Build a compact serving catalog from the offline training JSONL (no Spark)."""
+"""Build a compact serving catalog from the offline training JSONL (no Spark).
+
+This is the quick path. Compared with the Spark bundle (recommendation.batch):
+every user with at least one event counts as eligible (no session/day
+thresholds from the config), and the per-category price and repeat-purchase
+profiles are left empty, so the ranker sees zeros for those features.
+
+Running it REPLACES the whole serving catalog, including the real-time
+trending rows (reco_rt_trending*) that the Flink projection writes. They fill
+up again as Flink keeps running.
+"""
 import argparse
 import hashlib
 import json
@@ -17,6 +27,7 @@ WEIGHT = {"view": 1.0, "cart": 3.0, "purchase": 6.0, "remove_from_cart": 0.0}
 
 def load_events(path):
     products, category, brand, popularity = {}, defaultdict(Counter), defaultdict(Counter), Counter()
+    item_events, first_seen = defaultdict(list), {}
     sessions, profiles, latest = defaultdict(list), defaultdict(lambda: {
         "categories": Counter(), "brands": Counter(), "sessions": set(), "days": set(),
         "items": set(), "purchases": Counter(), "events": 0, "first": None, "last": None}), None
@@ -26,14 +37,14 @@ def load_events(path):
             event_time = datetime.fromisoformat(event["event_time"])
             latest = max(latest, event_time) if latest else event_time
             item, weight = int(event["product_id"]), WEIGHT[event["event_type"]]
-            products[item] = {"price": float(event["observed_unit_price"]), "category_key": event.get("category_key"),
-                              "brand_key": event.get("brand_key"), "views_1d": 0,
-                              "views_7d": 0, "views_30d": 0, "carts_7d": 0,
-                              "purchases_7d": 0, "purchases_30d": 0,
-                              "purchase_view_ratio": 0, "age_days": 0}
-            products[item][{"view": "views_7d", "cart": "carts_7d", "purchase": "purchases_7d"}.get(event["event_type"], "views_1d")] += 1
-            if event["event_type"] == "purchase": products[item]["purchases_30d"] += 1
-            if event["event_type"] == "view": products[item]["views_30d"] += 1
+            price = event.get("observed_unit_price")
+            known = products.get(item, {})
+            # Descriptive fields: the most recent event wins. The counters are
+            # filled in after the loop, once the latest event time is known.
+            products[item] = {"price": float(price) if price is not None else known.get("price", 0.0),
+                              "category_key": event.get("category_key"), "brand_key": event.get("brand_key")}
+            item_events[item].append((event_time.date().toordinal(), event["event_type"]))
+            first_seen[item] = min(first_seen[item], event_time) if item in first_seen else event_time
             popularity[item] += weight
             profile = profiles[int(event["user_id"])]
             profile["events"] += 1
@@ -49,8 +60,21 @@ def load_events(path):
             if event.get("brand_key"): brand[event["brand_key"]][item] += weight
             if weight:
                 sessions[event.get("source_user_session") or str(event["user_id"])].append(item)
+    # Windows count calendar days back from the latest event, the same rule the
+    # Spark bundle uses: "7d" means the 7 days ending on the latest event's day.
+    latest_day = latest.date().toordinal()
     for item, row in products.items():
+        counts = Counter()
+        for day, kind in item_events[item]:
+            age = latest_day - day
+            for days in (1, 7, 30):
+                if age < days:
+                    counts[kind, days] += 1
+        for kind, name in (("view", "views"), ("cart", "carts"), ("purchase", "purchases")):
+            for days in (1, 7, 30):
+                row[f"{name}_{days}d"] = counts[kind, days]
         row["purchase_view_ratio"] = row["purchases_7d"] / max(row["views_7d"], 1)
+        row["age_days"] = max((latest - first_seen[item]).total_seconds() / 86400, 0)
     return products, category, brand, popularity, sessions, profiles, latest
 
 
