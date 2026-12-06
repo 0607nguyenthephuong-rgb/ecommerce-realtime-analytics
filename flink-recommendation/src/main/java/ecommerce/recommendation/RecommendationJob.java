@@ -78,6 +78,7 @@ public class RecommendationJob {
             .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE).build();
     }
 
+    @SuppressWarnings("deprecation")
     public static void main(String[] args) throws Exception {
         String brokers=System.getenv().getOrDefault("RECO_KAFKA_BOOTSTRAP","kafka:19092");
         String topic=System.getenv().getOrDefault("RECO_ANALYTICS_TOPIC","ecommerce.events.replay");

@@ -1,0 +1,4 @@
+# Everything needed to run the test suite: python -m pytest tests/
+-r requirements.txt
+-r requirements-recommendation.txt
+pytest>=8,<9

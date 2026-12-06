@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from psycopg_pool import ConnectionPool
 from psycopg.types.json import Jsonb
 
-from .config import DEFAULT_CONFIG, load_config
+from .config import DEFAULT_CONFIG, kafka_bootstrap, load_config, postgres_dsn
 from .features import build_features
 from .retrieval import generate_candidates
 from .stores.postgres import PostgresStore
@@ -25,7 +25,7 @@ LOG = logging.getLogger(__name__)
 
 
 CONFIG = load_config(os.environ.get("RECO_CONFIG", DEFAULT_CONFIG))
-DSN = os.environ.get("RECO_POSTGRES_DSN", "postgresql://ecommerce:ecommerce_dev_password@localhost:5433/ecommerce")
+DSN = postgres_dsn()
 pool = ConnectionPool(DSN, min_size=0, max_size=4, open=False)
 app = FastAPI(title="Ecommerce Recommendation")
 _loaded_model = None
@@ -82,7 +82,7 @@ def kafka_producer():
             except ImportError as exc:
                 raise RuntimeError("confluent-kafka is not installed") from exc
             _kafka_producer = Producer({
-                "bootstrap.servers": os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+                "bootstrap.servers": kafka_bootstrap(),
                 "enable.idempotence": True,
             })
     return _kafka_producer
@@ -213,6 +213,40 @@ def prune_longterm_profiles(as_of):
     return result.rowcount
 
 
+def online_event_retention_days():
+    """How long the idempotency ledger and per-event results are kept (default 7).
+
+    This is an environment setting, not a configs/recommendation.yaml key: a
+    changed YAML changes config_hash and forces an explicit backfill.
+    """
+    days = int(os.environ.get("RECO_ONLINE_EVENT_RETENTION_DAYS", "7"))
+    if days < 1:
+        raise ValueError("RECO_ONLINE_EVENT_RETENTION_DAYS must be at least 1")
+    return days
+
+
+def prune_online_events(retention_days=None):
+    """Delete old rows of reco_online_event / reco_online_recommendation.
+
+    Both tables gain one row per event and would otherwise grow forever. An
+    event whose id is retried after the retention window is processed again.
+    Results go first because reco_online_recommendation references the event;
+    an event that still has a newer result is kept.
+    """
+    days = online_event_retention_days() if retention_days is None else int(retention_days)
+    with pool.connection() as connection:
+        with connection.transaction():
+            results = connection.execute(
+                "DELETE FROM reco_online_recommendation "
+                "WHERE generated_at < now() - make_interval(days => %s)", (days,)).rowcount
+            events = connection.execute(
+                "DELETE FROM reco_online_event e "
+                "WHERE e.received_at < now() - make_interval(days => %s) "
+                "AND NOT EXISTS (SELECT 1 FROM reco_online_recommendation r "
+                "                WHERE r.event_id = e.event_id)", (days,)).rowcount
+    return {"recommendations_deleted": results, "events_deleted": events}
+
+
 def update_online_session(payload):
     """Apply an event synchronously, independent of the optional Flink job."""
     occurred_at = datetime.fromisoformat(payload["event_time"])
@@ -320,6 +354,9 @@ def model_for(version):
 @app.on_event("startup")
 def startup():
     pool.open()
+    LOG.info("recommendation clock mode=%s (replay: 'now' is data_as_of; "
+             "live: 'now' is the wall clock; see configs/recommendation.yaml)",
+             CONFIG["clock"]["mode"])
 
 
 @app.on_event("shutdown")

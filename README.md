@@ -68,6 +68,25 @@ bash scripts/train_simple_recommendation.sh
 bash scripts/run_simple_recommendation.sh
 ```
 
+To run the test suite, install the test set instead
+(`python -m pip install -r requirements-test.txt`) and run `python -m pytest tests/`.
+The Spark and Oracle tests under `tests/` need Spark/Delta and a running Oracle;
+the recommendation unit tests do not.
+
+Two settings worth knowing before using real traffic:
+
+- `clock.mode` in `configs/recommendation.yaml` is `replay` by default, which
+  suits replaying old CSV months. With real users switch it to `live`, otherwise
+  sessions and profiles are never reported stale or expired. Read the comment
+  at the top of that file before changing it: it changes `config_hash`, and an
+  incremental refresh then requires an explicit backfill.
+- The worker deletes online idempotency/result rows older than 7 days
+  (`RECO_ONLINE_EVENT_RETENTION_DAYS`). An event id retried after that window is
+  processed again.
+
+The Oracle container is legacy and large, so it only starts when named
+(`docker compose up -d oracle`); a plain `docker compose up -d` skips it.
+
 For each browser event, call one endpoint. Its response includes the new
 recommendations immediately:
 

@@ -47,6 +47,6 @@ if [[ ! -s "$STATE/simple-worker.pid" ]]; then
 fi
 nohup python -m recommendation.cli serve > logs/reco_simple_api.log 2>&1 &
 echo $! > "$STATE/simple-api.pid"
-echo "Simple recommendation API started: http://127.0.0.1:8000"
+echo "Simple recommendation API started: http://127.0.0.1:${RECO_API_PORT:-8000}"
 echo "Kafka recommendation worker PID: $(cat "$STATE/simple-worker.pid")"
 echo "Log: $ROOT/logs/reco_simple_api.log"

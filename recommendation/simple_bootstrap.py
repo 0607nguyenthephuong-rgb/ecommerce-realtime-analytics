@@ -9,6 +9,8 @@ from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 
+from .config import postgres_dsn
+
 
 WEIGHT = {"view": 1.0, "cart": 3.0, "purchase": 6.0, "remove_from_cart": 0.0}
 
@@ -132,7 +134,7 @@ def bootstrap(input_path, dsn):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
-    parser.add_argument("--postgres-dsn", default="postgresql://ecommerce:ecommerce_dev_password@localhost:5433/ecommerce")
+    parser.add_argument("--postgres-dsn", default=postgres_dsn())
     args = parser.parse_args()
     if not args.input.is_file(): parser.error(f"input not found: {args.input}")
     print(json.dumps(bootstrap(args.input, args.postgres_dsn), sort_keys=True))

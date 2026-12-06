@@ -16,6 +16,16 @@ The realtime path uses the **Kafka record timestamp** (`METADATA FROM 'timestamp
 row time, not the payload `event_time`: the replayed dataset carries 2019 timestamps,
 so windows and the dashboard have to follow wall-clock time.
 
+## Which Compose file starts Flink
+
+Flink itself is started from the **main** `docker-compose.yml`
+(`docker compose --profile recommendation up -d flink-jobmanager flink-taskmanager`);
+`scripts/mode.sh`, `scripts/flink_submit.sh` and `scripts/run_recommendation.sh`
+all expect that. `deploy/flink/docker-compose.flink.yml` starts Grafana and
+Kafdrop by default. It also contains a second copy of the Flink services under
+the `flink-standalone` profile (off by default), because both files give the
+containers the same names and cannot run together. Use only one of them.
+
 ## Prerequisites
 
 - Main stack running: `docker compose up -d postgres kafka oracle`

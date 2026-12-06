@@ -1,6 +1,7 @@
 """Small, reproducible single-client API latency probe."""
 import argparse
 import json
+import os
 import platform
 import statistics
 import time
@@ -54,7 +55,7 @@ def measure(url, user_id, requests, warmup=5):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", default="http://127.0.0.1:8000/v1/recommendations")
+    parser.add_argument("--url", default=f"http://127.0.0.1:{os.environ.get('RECO_API_PORT', '8000')}/v1/recommendations")
     parser.add_argument("--user-id", type=int, required=True)
     parser.add_argument("--requests", type=int, default=100)
     parser.add_argument("--warmup", type=int, default=5)

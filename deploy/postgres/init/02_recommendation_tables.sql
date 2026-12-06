@@ -1,4 +1,10 @@
--- Apply with scripts/setup_recommendation.sh on existing PostgreSQL volumes.
+-- Recommendation serving tables (reco_*).
+--
+-- NOTE: despite the folder name "init", docker-compose.yml does NOT mount this
+-- directory into /docker-entrypoint-initdb.d, so PostgreSQL never runs it on
+-- its own. Apply it with scripts/setup_recommendation.sh. Every statement is
+-- idempotent (IF NOT EXISTS), so re-running it on an existing volume is safe
+-- and is how newly added indexes reach older databases.
 CREATE TABLE IF NOT EXISTS reco_control (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   active_bundle text, active_index text, active_model text,
@@ -25,11 +31,16 @@ CREATE TABLE IF NOT EXISTS reco_online_event (
 );
 CREATE INDEX IF NOT EXISTS ix_reco_online_event_user_time
   ON reco_online_event(user_id, event_time DESC);
+-- Lets the retention job (api.prune_online_events) find old rows without a scan.
+CREATE INDEX IF NOT EXISTS ix_reco_online_event_received
+  ON reco_online_event(received_at);
 CREATE TABLE IF NOT EXISTS reco_online_recommendation (
   event_id text PRIMARY KEY REFERENCES reco_online_event(event_id),
   user_id bigint NOT NULL, payload jsonb NOT NULL,
   generated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS ix_reco_online_recommendation_generated
+  ON reco_online_recommendation(generated_at);
 CREATE TABLE IF NOT EXISTS reco_rt_trending (
   scope_type text NOT NULL, scope_key text NOT NULL,
   product_id bigint NOT NULL, rank integer NOT NULL, score double precision NOT NULL,

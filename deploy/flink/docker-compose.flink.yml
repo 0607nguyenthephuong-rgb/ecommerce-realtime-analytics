@@ -1,13 +1,24 @@
 # Fast path + realtime serving for the ecommerce pipeline (Phase 1).
 #
-#   docker compose up -d postgres kafka ecommerce-oracle     # main stack first
+#   docker compose up -d postgres kafka                      # main stack first
 #   bash scripts/fetch_jars.sh                               # JARs must exist!
-#   docker compose -f deploy/flink/docker-compose.flink.yml up -d
+#   docker compose -f deploy/flink/docker-compose.flink.yml up -d   # Grafana + Kafdrop
 #
 # Joins the network created by the main stack, so postgres:5432 and kafka:19092
 # resolve. Set ECOMMERCE_DOCKER_NETWORK when the main Compose project differs.
+#
+# WHICH FLINK STACK? Flink normally runs from the MAIN docker-compose.yml:
+#   docker compose --profile recommendation up -d flink-jobmanager flink-taskmanager
+# That is what scripts/mode.sh, scripts/flink_submit.sh and
+# scripts/run_recommendation.sh use. This file ships the same two services under
+# the "flink-standalone" profile so that they are OFF by default: both files
+# name their containers flink-jobmanager / flink-taskmanager, so running both
+# copies would collide. This file's default role is Grafana and Kafdrop.
+# To run Flink from this file instead (never both at once):
+#   docker compose -f deploy/flink/docker-compose.flink.yml --profile flink-standalone up -d
 services:
   flink-jobmanager:
+    profiles: [flink-standalone]
     image: flink:1.20.3-scala_2.12-java17
     container_name: flink-jobmanager
     environment:
@@ -16,7 +27,7 @@ services:
       RECO_ANALYTICS_TOPIC: ${ECOMMERCE_TOPIC:-ecommerce.events.replay}
     command: jobmanager
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     volumes: &flink-volumes
       - ./conf/flink-conf.yaml:/opt/flink/conf/flink-conf.yaml:ro
       - ./sql:/opt/sql:ro
@@ -28,6 +39,7 @@ services:
     networks: [ecommerce]
 
   flink-taskmanager:
+    profiles: [flink-standalone]
     image: flink:1.20.3-scala_2.12-java17
     container_name: flink-taskmanager
     environment:
@@ -44,10 +56,10 @@ services:
     image: grafana/grafana:11.3.0
     container_name: ecommerce-grafana
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rt_payments.json
     volumes:
@@ -60,7 +72,7 @@ services:
     image: obsidiandynamics/kafdrop:latest
     container_name: ecommerce-kafdrop
     ports:
-      - "9000:9000"
+      - "127.0.0.1:9000:9000"
     environment:
       KAFKA_BROKERCONNECT: kafka:19092
       JVM_OPTS: "-Xms64M -Xmx256M"

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import DEFAULT_CONFIG, load_config
+from .config import DEFAULT_CONFIG, kafka_bootstrap, load_config, postgres_dsn
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -274,13 +274,12 @@ def parser():
         if name == "materialize":
             command.add_argument("--index-version")
         if name in ("materialize", "project-stream", "schedule", "activate-model", "refresh"):
-            command.add_argument("--postgres-dsn", default=os.environ.get("RECO_POSTGRES_DSN",
-                "postgresql://ecommerce:ecommerce_dev_password@localhost:5433/ecommerce"))
+            command.add_argument("--postgres-dsn", default=postgres_dsn())
         if name == "project-stream":
-            command.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
+            command.add_argument("--bootstrap", default=kafka_bootstrap())
         if name == "serve":
             command.add_argument("--host", default="127.0.0.1")
-            command.add_argument("--port", type=int, default=8000)
+            command.add_argument("--port", type=int, default=int(os.environ.get("RECO_API_PORT", "8000")))
         if name == "schedule":
             command.add_argument("--frontier-file", default=str(ROOT / "recommendation-state" / "source-frontier.txt"))
             command.add_argument("--interval-minutes", type=int, default=60)

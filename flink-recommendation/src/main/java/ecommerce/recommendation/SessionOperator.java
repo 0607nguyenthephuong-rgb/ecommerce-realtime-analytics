@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,6 +28,11 @@ public class SessionOperator extends KeyedProcessFunction<Long, EventData, Strin
     public static final OutputTag<String> CLOSED = new OutputTag<String>("closed-sessions") {};
     public static final OutputTag<String> LATE = new OutputTag<String>("late-events") {};
     public static final OutputTag<EventData> ACCEPTED = new OutputTag<EventData>("accepted-events") {};
+    // These three mirror configs/recommendation.yaml (session.gap_minutes,
+    // session.allowed_lateness_minutes, session.snapshot_interval_seconds).
+    // The job does not read the YAML: change both together.
+    // tests/recommendation/test_config_sync.py fails if they drift apart, and
+    // the regular expressions there expect this exact "<n> * 60 * 1000L" form.
     private static final long GAP = 30 * 60 * 1000L;
     private static final long LATENESS = 5 * 60 * 1000L;
     private static final long EMIT_EVERY = 5000L;

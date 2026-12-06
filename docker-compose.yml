@@ -6,7 +6,9 @@ services:
     container_name: kafka
     hostname: kafka
     ports:
-      - "9092:9092"
+      # Loopback only: the listener is PLAINTEXT without authentication, so it
+      # must not be reachable from other machines. Containers use kafka:19092.
+      - "127.0.0.1:9092:9092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -29,12 +31,16 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ecommerce
-      POSTGRES_PASSWORD: ecommerce_dev_password
+      # Only applied when the data volume is first created; an existing volume
+      # keeps its old password. Flink SQL and Grafana have their own copies,
+      # see .env.example before changing this.
+      POSTGRES_PASSWORD: ${ECOMMERCE_POSTGRES_PASSWORD:-ecommerce_dev_password}
       POSTGRES_DB: ecommerce
     ports:
       # WSL commonly has a host PostgreSQL on 5432. The project database uses
-      # 5433 on the host; containers continue to use postgres:5432.
-      - "127.0.0.1:5433:5432"
+      # 5433 on the host; containers continue to use postgres:5432. Set
+      # ECOMMERCE_POSTGRES_PORT when 5433 is taken by another local project.
+      - "127.0.0.1:${ECOMMERCE_POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -44,6 +50,10 @@ services:
       retries: 5
 
   oracle:
+    # Legacy transaction simulation only, and a very large image. It is behind
+    # a profile so a plain "docker compose up -d" does not pull or start it.
+    # Naming it starts it: "docker compose up -d oracle".
+    profiles: [oracle]
     # Pinned by digest: Oracle AI Database Free 26ai (RPM 23.26.3, tag
     # 23.26.0.0 re-spin, pulled 2026-10-25). The digest is immutable, so the
     # database image cannot change under the pipeline without an edit here.
@@ -52,7 +62,8 @@ services:
     hostname: oracle
     restart: unless-stopped
     environment:
-      ORACLE_PWD: OracleDev123
+      # Same variable name as .env.example; it must match what the scripts use.
+      ORACLE_PWD: ${ORACLE_ADMIN_PASSWORD:-OracleDev123}
     ports:
       - "127.0.0.1:1521:1521"
     volumes:

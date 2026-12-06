@@ -4,8 +4,9 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-JARS="$ROOT/deploy/flink/jars"
-MAVEN="https://repo.maven.apache.org/maven2"
+# Both can be overridden (for a mirror, or to try the script in a scratch folder).
+JARS="${FLINK_JARS_DIR:-$ROOT/deploy/flink/jars}"
+MAVEN="${MAVEN_REPO_URL:-https://repo.maven.apache.org/maven2}"
 mkdir -p "$JARS"
 
 check_zip() {
@@ -17,6 +18,26 @@ with zipfile.ZipFile(path) as archive:
 if bad is not None:
     raise SystemExit(f"corrupt entry: {bad}")
 PY
+}
+
+# Maven repositories publish "<artifact>.sha1" next to every artifact. A jar
+# that is a valid zip but differs from that checksum is rejected.
+verify_sha1() {
+    local file="$1" url="$2" expected actual
+    if ! expected="$(curl -fsSL --retry 3 --connect-timeout 20 --max-time 60 "$url.sha1")"; then
+        echo "cannot download checksum $url.sha1" >&2
+        return 1
+    fi
+    expected="$(printf '%s' "$expected" | tr -d '[:space:]' | cut -c1-40 | tr 'A-F' 'a-f')"
+    actual="$(sha1sum "$file" | cut -d' ' -f1)"
+    if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "unreadable checksum from $url.sha1" >&2
+        return 1
+    fi
+    if [[ "$expected" != "$actual" ]]; then
+        echo "SHA-1 mismatch: expected $expected, got $actual" >&2
+        return 1
+    fi
 }
 
 fetch() {
@@ -35,6 +56,11 @@ fetch() {
     if ! check_zip "$JARS/$name.part"; then
         rm -f "$JARS/$name.part"
         printf 'FAILED (not a valid jar)\n  url: %s\n' "$url"
+        return 1
+    fi
+    if ! verify_sha1 "$JARS/$name.part" "$url"; then
+        rm -f "$JARS/$name.part"
+        printf 'FAILED (checksum)\n  url: %s\n' "$url"
         return 1
     fi
     mv "$JARS/$name.part" "$JARS/$name"
