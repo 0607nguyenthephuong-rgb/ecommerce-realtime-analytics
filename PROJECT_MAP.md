@@ -92,9 +92,11 @@ Tua lại tháng cũ, tại mỗi thời điểm chỉ dùng thông tin trước
 | [`recommendation/dataset.py`](recommendation/dataset.py) | Tạo và chốt nhãn bộ dữ liệu tham chiếu (cap 100.000 event) | |
 | [`recommendation/train.py`](recommendation/train.py) | Huấn luyện LambdaRank, in bảng tiến trình theo từng epoch (stderr), lưu model + manifest + `training_log.json` + SHA-256, tải model có kiểm checksum | đổi hyper-parameter, kiểm tra model |
 | [`recommendation/evaluate.py`](recommendation/evaluate.py) | Tính Recall@k, NDCG@k, độ phủ của bước lấy ứng viên | thêm chỉ số đánh giá |
-| [`recommendation/demo_routes.py`](recommendation/demo_routes.py) | 3 endpoint phụ cho UI: người dùng mẫu, trạng thái người dùng, thông tin sản phẩm | đổi dữ liệu UI cần |
-| [`ui/app.py`](ui/app.py), [`ui/realtime.py`](ui/realtime.py), [`ui/system.py`](ui/system.py), [`ui/control.py`](ui/control.py) | Ứng dụng demo cổng 8088: truy vấn realtime, trạng thái thành phần, báo cáo mô hình, thống kê lakehouse, nút tạo giao dịch và proxy sang API gợi ý | thêm trang hoặc chỉ số demo |
-| [`ui/static/`](ui/static) | Giao diện (HTML/CSS/JS thuần): sơ đồ kiến trúc, luồng realtime, gợi ý có giải thích, kết quả mô hình, dữ liệu, vận hành | đổi giao diện |
+| [`recommendation/demo_routes.py`](recommendation/demo_routes.py) | 3 endpoint phụ cho UI: người dùng mẫu (chỉ người có ≥1 phiên), trạng thái người dùng, thông tin sản phẩm | đổi dữ liệu UI cần |
+| [`ui/app.py`](ui/app.py), [`ui/realtime.py`](ui/realtime.py), [`ui/system.py`](ui/system.py), [`ui/control.py`](ui/control.py) | Ứng dụng demo cổng 8088: truy vấn realtime, trạng thái thành phần (xanh/vàng tắt có chủ đích/đỏ, có kiểm tra bundle), báo cáo mô hình, thống kê lakehouse, bảng giao dịch mô phỏng, xóa lịch sử và proxy sang API gợi ý | thêm trang hoặc chỉ số demo |
+| [`ui/static/index.html`](ui/static/index.html), [`style.css`](ui/static/style.css), [`core.js`](ui/static/core.js) | Khung trang, thanh điều hướng, giao diện sáng/tối, hàm dùng chung (biểu đồ SVG, bảng, gọi API, tự làm mới) | đổi bố cục, màu, biểu đồ chung |
+| [`ui/static/overview.js`](ui/static/overview.js), [`realtime.js`](ui/static/realtime.js), [`reco.js`](ui/static/reco.js), [`model.js`](ui/static/model.js), [`data.js`](ui/static/data.js) | Từng trang: sơ đồ kiến trúc có trạng thái, Luồng 1 (bảng giao dịch mô phỏng, biểu đồ), Luồng 2 (khách quen/khách mới, thẻ sản phẩm, lý do gợi ý, so sánh), kết quả mô hình, dữ liệu và vận hành | đổi nội dung một trang |
+| [`ui/requirements-ui.txt`](ui/requirements-ui.txt), [`ui/README.md`](ui/README.md), [`ui/__init__.py`](ui/__init__.py) | Thư viện riêng của UI, cách chạy, gói Python | đổi cách chạy UI |
 | [`recommendation/calibration.py`](recommendation/calibration.py) | Đổi điểm xếp hạng thành xác suất (Platt), bảng độ tin cậy và bảng ngưỡng; API dùng để lọc `min_probability` | đổi cách hiệu chuẩn, thêm ngưỡng thử |
 | [`scripts/load_sample_to_silver.py`](scripts/load_sample_to_silver.py) | Ghi mẫu huấn luyện offline vào bảng Silver cục bộ để chạy backfill/materialize không cần Kafka và Spark streaming; không ghi đè Silver có sẵn | đổi nguồn dữ liệu mẫu |
 | [`scripts/train_recommendation_model.py`](scripts/train_recommendation_model.py) | Chạy chuỗi dataset → train → đánh giá → (kích hoạt) | |
@@ -105,6 +107,9 @@ Tua lại tháng cũ, tại mỗi thời điểm chỉ dùng thông tin trước
 | [`tests/recommendation/test_candidate_parity.py`](tests/recommendation/test_candidate_parity.py) | 4 test: replay và Postgres chấm ứng viên giống nhau | |
 | [`tests/recommendation/test_replay_sampling.py`](tests/recommendation/test_replay_sampling.py) | 4 test: lấy mẫu thay vì lỗi khi vượt giới hạn, cửa sổ thời gian, sinh từng query, ghi dataset nguyên tử | |
 | [`tests/recommendation/test_evaluate_groups.py`](tests/recommendation/test_evaluate_groups.py) | 1 test: báo cáo đánh giá có baseline, độ phủ và tách nhóm user đủ/chưa đủ điều kiện | |
+| [`tests/recommendation/test_calibration.py`](tests/recommendation/test_calibration.py) | Kiểm tra hiệu chuẩn Platt, bảng độ tin cậy và bảng ngưỡng | |
+| [`tests/recommendation/test_demo_routes.py`](tests/recommendation/test_demo_routes.py) | Kiểm tra hàm chọn top danh mục/hãng của endpoint demo | |
+| [`tests/test_ui_demo.py`](tests/test_ui_demo.py) | 17 test UI: trang tĩnh, proxy, tạo/chạy mô phỏng, chia khoảng thời gian, xóa lịch sử | |
 | [`tests/recommendation/test_training_log.py`](tests/recommendation/test_training_log.py) | 2 test: bảng tiến trình, `training_log.json`, label_gain phải đủ bậc | |
 | [`tests/recommendation/test_price_shrinkage.py`](tests/recommendation/test_price_shrinkage.py) | 4 test co giãn giá về quần thể | |
 | [`tests/recommendation/test_config_sync.py`](tests/recommendation/test_config_sync.py) | Báo lỗi nếu gap/lateness/chu kỳ snapshot trong `SessionOperator.java` lệch với `configs/recommendation.yaml` | đổi tham số session ở Python hoặc Flink |
@@ -136,7 +141,7 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 
 | File | Làm gì | Sửa khi |
 |---|---|---|
-| [`recommendation/api.py`](recommendation/api.py) | FastAPI: nhận sự kiện (`POST /v1/events`, tôn trọng `recommendation_limit`), `apply_online_event` ghi sổ chống trùng + session + profile trong **một transaction** (gửi lại cùng event_id không đếm đôi), **sinh gợi ý**, endpoint đọc/health | đổi API, logic session/profile online |
+| [`recommendation/api.py`](recommendation/api.py) | FastAPI: nhận sự kiện (`POST /v1/events`, tôn trọng `recommendation_limit`), `apply_online_event` ghi sổ chống trùng + session + profile trong **một transaction** (gửi lại cùng event_id không đếm đôi), **sinh gợi ý** (xác suất đã hiệu chuẩn, lọc `min_probability`, giải thích SHAP, `candidate_count`/`source_counts`), endpoint đọc/health | đổi API, logic session/profile online |
 | [`recommendation/online_consumer.py`](recommendation/online_consumer.py) | Worker Kafka: bỏ qua tin hỏng (ghi log), thử lại lỗi tạm thời, commit offset theo lô (50 event hoặc khi rảnh), dọn profile mỗi 100 event | đổi thứ tự xử lý, cỡ lô |
 | [`recommendation/stores/postgres.py`](recommendation/stores/postgres.py) | Kho PostgreSQL cho retrieval/feature (5 nguồn ứng viên) | đổi truy vấn lấy ứng viên |
 | [`scripts/run_simple_recommendation.sh`](scripts/run_simple_recommendation.sh) | Bật/tắt worker + API (simple mode); tự khởi động lại phần đang thiếu, chờ API trả lời mới báo thành công | |

@@ -110,6 +110,19 @@ The projection tracks its PostgreSQL committed offsets in
 `reco_projection_offsets`. Replayed Kafka messages can be processed again
 without adding counters. Its Kafka group commits only after the DB transaction.
 
+### Probability, threshold and response fields
+
+`GET /v1/recommendations?user_id=&limit=&min_probability=&explain=` returns
+`items` (each with `product_id`, `score`, `sources`, and with a calibrated
+model `probability`, plus `explanation` when `explain=true`), `min_probability`,
+`filtered_out`, `candidate_count`, `source_counts` and `fallback_reason`
+(`new_or_ineligible_user`, `profile_expired`, `session_stale`,
+`below_min_probability`, `model_unavailable`). `calibration.json` sits next to
+the model (`recommendation.cli calibrate`); restart the API after activating a
+model so it loads the new curve. The default threshold is `RECO_MIN_PROBABILITY`
+(0 = off; 0.01 is a sensible start). The demo UI (`uvicorn ui.app:app --port 8088`)
+shows all of this; see `ui/README.md`.
+
 ## Scheduled features
 
 After the first bundle is published, write a *verified* frontier time to
