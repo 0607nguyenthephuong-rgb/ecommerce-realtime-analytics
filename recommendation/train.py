@@ -1,11 +1,79 @@
 """LightGBM LambdaRank with group integrity, budget checks and artifact manifest."""
 import hashlib
 import json
+import os
+import sys
 import tempfile
+import time
 from collections import defaultdict
 from pathlib import Path
 
 from .feature_schema import FEATURES, SCHEMA_HASH
+
+
+# Memory estimate before training: the float32 matrix, times a factor for the
+# extra copies made while building it and LightGBM's binned dataset and histograms.
+BYTES_PER_VALUE = 4
+COPY_FACTOR = 3
+
+
+def say(text=""):
+    """Training progress goes to stderr; stdout stays reserved for the JSON result."""
+    print(text, file=sys.stderr, flush=True)
+
+
+class TrainingLog:
+    """LightGBM callback: a progress table per boosting round ("epoch") plus a history."""
+
+    COLUMNS = ("train", "valid")
+
+    def __init__(self, total_rounds, every, patience, started=None):
+        self.total = total_rounds
+        self.every = max(int(every), 1)
+        self.patience = patience
+        self.started = started or time.monotonic()
+        self.history = []
+        self.best = None          # (iteration, valid ndcg@20)
+        self.header_printed = False
+
+    def _row(self, result):
+        values = {}
+        for data, metric, value, _ in result:
+            values[f"{data}:{metric}"] = float(value)
+        return values
+
+    def __call__(self, env):
+        values = self._row(env.evaluation_result_list)
+        iteration = env.iteration + 1
+        elapsed = time.monotonic() - self.started
+        self.history.append({"epoch": iteration, "seconds": round(elapsed, 2), **values})
+        score = values.get("valid:ndcg@20")
+        improved = score is not None and (self.best is None or score > self.best[1])
+        if improved:
+            self.best = (iteration, score)
+        last = iteration == env.end_iteration
+        if iteration == 1 or iteration % self.every == 0 or improved and iteration <= 5 or last:
+            self._print(iteration, values, elapsed, improved)
+
+    def _print(self, iteration, values, elapsed, improved):
+        if not self.header_printed:
+            say(f"{'epoch':>11} | {'train ndcg@10':>13} {'train ndcg@20':>13} | "
+                f"{'valid ndcg@10':>13} {'valid ndcg@20':>13} | {'best@20':>8} {'time':>7}")
+            say("-" * 90)
+            self.header_printed = True
+        best = f"{self.best[1]:.4f}" if self.best else "-"
+        mark = " *" if improved else ""
+        say(f"{iteration:>5}/{self.total:<5} | {values.get('training:ndcg@10', float('nan')):>13.4f} "
+            f"{values.get('training:ndcg@20', float('nan')):>13.4f} | "
+            f"{values.get('valid:ndcg@10', float('nan')):>13.4f} "
+            f"{values.get('valid:ndcg@20', float('nan')):>13.4f} | {best:>8} {elapsed:>6.1f}s{mark}")
+
+
+def feature_importance(booster, top=15):
+    gains = booster.feature_importance(importance_type="gain")
+    total = float(sum(gains)) or 1.0
+    ranked = sorted(zip(FEATURES, gains), key=lambda pair: -pair[1])[:top]
+    return [{"feature": name, "gain_share": round(float(gain) / total, 4)} for name, gain in ranked]
 
 
 def prepare_groups(rows, max_rows, seed=20261129):
@@ -68,9 +136,15 @@ def fit_ranker(train_rows, validation_rows, config, output_dir, dataset_version)
     validation_rows = filter_informative(validation_rows)
     if not train_rows or not validation_rows:
         raise ValueError("LambdaRank needs positive and negative candidates in both train and validation groups")
-    lower_bound = (len(train_rows) + len(validation_rows)) * len(FEATURES) * 4
-    if lower_bound * 4 > config["resources"]["training_process_budget_mb"] * 1024 * 1024:
-        raise MemoryError(f"estimated materialization exceeds training budget: {lower_bound * 4:,} bytes")
+    matrix_bytes = (len(train_rows) + len(validation_rows)) * len(FEATURES) * BYTES_PER_VALUE
+    estimated = matrix_bytes * COPY_FACTOR
+    if estimated > config["resources"]["training_process_budget_mb"] * 1024 * 1024:
+        raise MemoryError(f"estimated training memory {estimated:,} bytes (matrix {matrix_bytes:,} x "
+                          f"{COPY_FACTOR}) exceeds training_process_budget_mb")
+    label_gain = list(settings["label_gain"])
+    top_grade = max(int(row["label"]) for row in train_rows + validation_rows)
+    if len(label_gain) <= top_grade:
+        raise ValueError(f"training.label_gain needs {top_grade + 1} entries, has {len(label_gain)}")
     identity = {"dataset_version": dataset_version, "feature_schema_hash": SCHEMA_HASH,
                 "settings": settings,
                 "train": [(row["query_id"], row["product_id"], row["label"], row["features"])
@@ -87,16 +161,50 @@ def fit_ranker(train_rows, validation_rows, config, output_dir, dataset_version)
         return prior
     X, y, group = matrix_and_groups(train_rows)
     Xv, yv, valid_group = matrix_and_groups(validation_rows)
+    say()
+    say("=" * 90)
+    say(f" Training LightGBM LambdaRank   dataset={dataset_version}   model={version}")
+    say("=" * 90)
+    positives = sum(1 for row in train_rows if row["label"])
+    say(f" train       : {len(group):,} queries, {len(train_rows):,} rows, "
+        f"{positives:,} relevant ({100 * positives / len(train_rows):.2f}%)")
+    positives_v = sum(1 for row in validation_rows if row["label"])
+    say(f" validation  : {len(valid_group):,} queries, {len(validation_rows):,} rows, "
+        f"{positives_v:,} relevant ({100 * positives_v / len(validation_rows):.2f}%)")
+    say(f" features    : {len(FEATURES)}   memory estimate: {estimated / 1e6:,.1f} MB "
+        f"of {config['resources']['training_process_budget_mb']:,} MB budget")
+    say(f" parameters  : epochs<={settings['n_estimators']}  lr={settings['learning_rate']}  "
+        f"leaves={settings['num_leaves']}  max_bin={settings['max_bin']}  "
+        f"early_stopping={settings['early_stopping_rounds']}  label_gain={label_gain}")
+    say(f" (one epoch = one boosting round; * marks a new best validation ndcg@20)")
+    say("-" * 90)
+    log = TrainingLog(settings["n_estimators"], os.environ.get("RECO_TRAIN_LOG_EVERY", 10),
+                      settings["early_stopping_rounds"])
     model = lgb.LGBMRanker(
         objective="lambdarank", metric="ndcg", n_estimators=settings["n_estimators"],
         learning_rate=settings["learning_rate"], num_leaves=settings["num_leaves"],
         max_bin=settings["max_bin"], force_col_wise=True,
         histogram_pool_size=settings["histogram_pool_size_mb"],
         n_jobs=settings["n_jobs"], random_state=settings["selection_seed"],
-        label_gain=[0, 1],
+        label_gain=label_gain, verbose=-1,
     )
-    model.fit(X, y, group=group, eval_set=[(Xv, yv)], eval_group=[valid_group],
-              eval_at=[10, 20], callbacks=[lgb.early_stopping(settings["early_stopping_rounds"])])
+    model.fit(X, y, group=group, eval_set=[(X, y), (Xv, yv)], eval_names=["training", "valid"],
+              eval_group=[group, valid_group], eval_at=[10, 20],
+              callbacks=[log, lgb.early_stopping(settings["early_stopping_rounds"], verbose=False)])
+    elapsed = time.monotonic() - log.started
+    best_epoch = model.best_iteration_
+    best_valid = next((row for row in log.history if row["epoch"] == best_epoch), log.history[-1])
+    say("-" * 90)
+    say(f" finished {len(log.history)} epochs in {elapsed:.1f}s"
+        + (" (early stopping)" if len(log.history) < settings["n_estimators"] else ""))
+    say(f" best epoch  : {best_epoch}   valid ndcg@10={best_valid.get('valid:ndcg@10', float('nan')):.4f}  "
+        f"ndcg@20={best_valid.get('valid:ndcg@20', float('nan')):.4f}   "
+        f"train ndcg@20={best_valid.get('training:ndcg@20', float('nan')):.4f}")
+    importance = feature_importance(model.booster_)
+    say(" top features by gain:")
+    for item in importance[:10]:
+        say(f"   {item['feature']:<32} {100 * item['gain_share']:5.1f}%  " + "#" * int(item["gain_share"] * 60))
+    say("=" * 90)
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".model-", dir=output_dir) as staging:
         model_path = Path(staging) / "model.txt"
@@ -110,6 +218,13 @@ def fit_ranker(train_rows, validation_rows, config, output_dir, dataset_version)
                     "validation_groups": len(valid_group), "skipped_budget_groups": skipped,
                     "best_iteration": model.best_iteration_, "status": "TRAINED"}
         (Path(staging) / "manifest.json").write_text(json.dumps(manifest, indent=2, default=list))
+        (Path(staging) / "training_log.json").write_text(json.dumps(
+            {"dataset_version": dataset_version, "model_version": version,
+             "parameters": {key: settings[key] for key in (
+                 "n_estimators", "learning_rate", "num_leaves", "max_bin",
+                 "early_stopping_rounds", "label_gain")},
+             "seconds": round(elapsed, 2), "best_epoch": best_epoch,
+             "history": log.history, "feature_importance": importance}, indent=2))
         Path(staging).rename(target)
     return manifest
 

@@ -3,6 +3,7 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 COMPOSE=(docker compose --profile recommendation)
+PYTHON_BIN="${PYTHON_BIN:-python}"
 STATE="$ROOT/recommendation-state"
 mkdir -p "$STATE" "$ROOT/logs"
 
@@ -41,14 +42,14 @@ case "${1:-}" in
       rm -f "$STATE/projection.pid"
     fi
     if [[ ! -s "$STATE/projection.pid" ]]; then
-      nohup python -m recommendation.cli project-stream > logs/reco_projection.log 2>&1 &
+      nohup "$PYTHON_BIN" -m recommendation.cli project-stream > logs/reco_projection.log 2>&1 &
       echo $! > "$STATE/projection.pid"
     fi
     if [[ -s "$STATE/api.pid" ]] && ! kill -0 "$(cat "$STATE/api.pid")" 2>/dev/null; then
       rm -f "$STATE/api.pid"
     fi
     if [[ ! -s "$STATE/api.pid" ]]; then
-      nohup python -m recommendation.cli serve > logs/reco_api.log 2>&1 &
+      nohup "$PYTHON_BIN" -m recommendation.cli serve > logs/reco_api.log 2>&1 &
       echo $! > "$STATE/api.pid"
     fi
     ;;

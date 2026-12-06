@@ -1,6 +1,8 @@
 """Snapshot-consistent PostgreSQL adapter for shared retrieval and features."""
 from collections import defaultdict
 
+from .. import candidate_policy as policy
+
 
 class PostgresStore:
     def __init__(self, connection, bundle, index_version, stream_epoch=1):
@@ -13,21 +15,19 @@ class PostgresStore:
     def candidates(self, source, context, limit):
         with self.connection.cursor() as cursor:
             if source == "covisitation":
-                seeds = list(context.get("recent_items", ())[-20:])
+                seeds = list(context.get("recent_items", ())[-policy.SEED_ITEMS:])
                 if not seeds or not self.index_version:
                     return []
                 cursor.execute("""
-                    SELECT target_item, SUM(score) AS score
-                    FROM reco_item_neighbors
+                    SELECT source_item, target_item, score FROM reco_item_neighbors
                     WHERE index_version = %s AND source_item = ANY(%s)
-                    GROUP BY target_item ORDER BY score DESC, target_item LIMIT %s
-                """, (self.index_version, seeds, limit))
+                """, (self.index_version, seeds))
+                by_seed = defaultdict(list)
+                for source_item, target_item, score in cursor.fetchall():
+                    by_seed[int(source_item)].append((int(target_item), float(score)))
+                return policy.ranked(policy.covisit_scores(seeds, lambda seed: by_seed.get(seed, ())), limit)
             elif source in ("category", "brand"):
-                key = "category" if source == "category" else "brand"
-                preference = context.get("session", {}).get(f"{key}_affinity", {})
-                if not preference:
-                    preference = context.get("profile", {}).get(f"{key}_affinity", {})
-                values = sorted(preference, key=lambda value: (-preference[value], value))[:5]
+                values = policy.preferred_values(context, source)
                 if not values:
                     return []
                 table = "reco_category_candidates" if source == "category" else "reco_brand_candidates"

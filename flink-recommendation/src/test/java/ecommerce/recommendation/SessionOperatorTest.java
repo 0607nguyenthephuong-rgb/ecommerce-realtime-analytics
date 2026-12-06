@@ -35,4 +35,21 @@ class SessionOperatorTest {
         assertEquals(2,SessionOperator.canonicalSessions(new ArrayList<>(
             Arrays.asList(event("a",0),event("b",31)))).size());
     }
+
+    @Test void timersAreCoalescedPerMinute() {
+        long a=SessionOperator.closeTimer(0), b=SessionOperator.closeTimer(59_999);
+        assertEquals(a,b);
+        assertEquals(0,a%60000);
+        assertTrue(a >= 35*60000+1);
+    }
+
+    @Test void fastPathOnlyForNewerEventInsideGap() {
+        long gap=30*60000L;
+        assertTrue(SessionOperator.extendsCurrentSession(1000L,2000L,true));
+        assertFalse(SessionOperator.extendsCurrentSession(1000L,1000L,true));
+        assertFalse(SessionOperator.extendsCurrentSession(1000L,500L,true));
+        assertFalse(SessionOperator.extendsCurrentSession(1000L,1000L+gap+1,true));
+        assertFalse(SessionOperator.extendsCurrentSession(1000L,2000L,false));
+        assertFalse(SessionOperator.extendsCurrentSession(null,2000L,true));
+    }
 }

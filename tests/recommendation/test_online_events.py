@@ -49,3 +49,23 @@ def test_event_endpoint_returns_stream_worker_recommendations(monkeypatch):
 
     assert response["status"] == "processed"
     assert response["recommendations"]["items"][0]["product_id"] == 99
+
+
+@pytest.mark.parametrize("overrides", [
+    {"price": "-1"}, {"price": "abc"}, {"price": "   "}, {"event_id": "  "},
+    {"user_id": 0}, {"quantity": 0}, {"recommendation_limit": 0},
+    {"recommendation_limit": 201}, {"event_type": "refund"},
+])
+def test_invalid_online_events_are_rejected(overrides):
+    values = dict(event_id="e1", user_id=1, product_id=2, event_type="view", price="1.00")
+    values.update(overrides)
+    with pytest.raises(ValidationError):
+        api.OnlineEvent(**values)
+
+
+def test_requested_recommendation_limit_travels_to_the_worker(monkeypatch):
+    producer = FakeProducer()
+    monkeypatch.setattr(api, "_kafka_producer", producer)
+    event = api.OnlineEvent(event_id="e3", user_id=1, product_id=2, event_type="view",
+                            price="1.00", recommendation_limit=50)
+    assert api.publish_online_event(event)["recommendation_limit"] == 50

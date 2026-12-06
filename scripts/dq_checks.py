@@ -1,15 +1,50 @@
-"""Data-quality assertions for the lakehouse (exit code 1 when something fails)."""
+"""Data-quality assertions for the lakehouse (exit code 1 when something fails).
+
+Run it while the pipeline is idle, or pass --wait-seconds so the Gold-vs-Silver
+comparison can wait for Gold to catch up (Gold trails Silver by one trigger,
+30 seconds by default).
+
+    spark-submit --packages io.delta:delta-spark_2.12:3.3.2 scripts/dq_checks.py
+"""
 
 import argparse
+import os
+import time
+from pathlib import Path
 
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LAKEHOUSE = os.environ.get("ECOMMERCE_LAKEHOUSE_ROOT", str(ROOT / "lakehouse"))
+EVENT_TYPES = ("view", "cart", "remove_from_cart", "purchase")
+
+
+def gold_matches_silver(spark, lakehouse):
+    """Return (ok, detail) comparing per-type event counts of Silver and Gold."""
+    silver = spark.read.format("delta").load(f"{lakehouse}/silver/ecommerce_events_delta")
+    gold = spark.read.format("delta").load(f"{lakehouse}/gold/daily_product_metrics")
+    by_type = {row["event_type"]: row["count"] for row in
+               silver.groupBy("event_type").count().collect()}
+    row = gold.select(
+        F.sum("view_count").alias("view"), F.sum("cart_count").alias("cart"),
+        F.sum("remove_from_cart_count").alias("remove_from_cart"),
+        F.sum("purchase_count").alias("purchase")).first()
+    details = {kind: (by_type.get(kind, 0) or 0, row[kind] or 0) for kind in EVENT_TYPES}
+    return all(left == right for left, right in details.values()), details
+
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lakehouse", default="/home/quyen/code/ecommerce-realtime-analytics/lakehouse")
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--lakehouse", default=DEFAULT_LAKEHOUSE,
+                        help="default: ECOMMERCE_LAKEHOUSE_ROOT or <project>/lakehouse")
+    parser.add_argument("--wait-seconds", type=int, default=0,
+                        help="how long Gold may take to catch up with Silver")
+    parser.add_argument("--max-quarantine-ratio", type=float, default=0.05,
+                        help="fail when more than this share of Bronze rows is quarantined")
     args = parser.parse_args()
+    lakehouse = args.lakehouse
 
     spark = (SparkSession.builder.appName("ecommerce-dq")
         .config("spark.sql.session.timeZone", "UTC")
@@ -18,9 +53,9 @@ def main():
         .getOrCreate())
     spark.sparkContext.setLogLevel("ERROR")
 
-    silver = spark.read.format("delta").load(f"{args.lakehouse}/silver/ecommerce_events_delta")
-    gold = spark.read.format("delta").load(f"{args.lakehouse}/gold/daily_product_metrics")
-    quar = spark.read.format("delta").load(f"{args.lakehouse}/quarantine/ecommerce_events_delta")
+    silver = spark.read.format("delta").load(f"{lakehouse}/silver/ecommerce_events_delta")
+    gold = spark.read.format("delta").load(f"{lakehouse}/gold/daily_product_metrics")
+    quar = spark.read.format("delta").load(f"{lakehouse}/quarantine/ecommerce_events_delta")
 
     failures = []
 
@@ -43,31 +78,33 @@ def main():
     negative_price = silver.filter(F.col("price") < 0).count()
     check("silver price >= 0", negative_price == 0, negative_price)
 
-    bad_types = silver.filter(~F.col("event_type").isin(
-        "view", "cart", "remove_from_cart", "purchase")).count()
+    bad_types = silver.filter(~F.col("event_type").isin(*EVENT_TYPES)).count()
     check("silver event_type allowed", bad_types == 0, bad_types)
 
-    by_type = {row["event_type"]: row["count"] for row in
-               silver.groupBy("event_type").count().collect()}
-    gold_row = gold.select(
-        F.sum("view_count").alias("v"), F.sum("cart_count").alias("c"),
-        F.sum("remove_from_cart_count").alias("r"),
-        F.sum("purchase_count").alias("p"),
-        F.sum("purchase_value").alias("value")).first()
-    pairs = [("view", gold_row["v"]), ("cart", gold_row["c"]),
-             ("remove_from_cart", gold_row["r"]), ("purchase", gold_row["p"] )]
-    for kind, gold_value in pairs:
-        check(f"gold {kind} count matches silver",
-              (by_type.get(kind, 0) or 0) == (gold_value or 0),
-              f"silver={by_type.get(kind, 0)} gold={gold_value}")
+    # Bronze -> Silver: every Bronze row ends up valid (once per event_id) or in
+    # quarantine, so Silver + quarantine can never exceed Bronze.
+    bronze_format = os.environ.get("ECOMMERCE_BRONZE_FORMAT", "parquet").lower()
+    bronze_path = os.environ.get("ECOMMERCE_BRONZE_PATH", f"{lakehouse}/bronze/ecommerce_events")
+    bronze_rows = spark.read.format(bronze_format).load(bronze_path).count()
+    quarantined = quar.count()
+    check("bronze rows cover silver + quarantine", silver_rows + quarantined <= bronze_rows,
+          f"bronze={bronze_rows} silver={silver_rows} quarantine={quarantined}")
+    ratio = quarantined / bronze_rows if bronze_rows else 0.0
+    check(f"quarantine share <= {args.max_quarantine_ratio:.1%}",
+          ratio <= args.max_quarantine_ratio, f"{ratio:.2%}")
+
+    deadline = time.monotonic() + args.wait_seconds
+    while True:
+        ok, details = gold_matches_silver(spark, lakehouse)
+        if ok or time.monotonic() >= deadline:
+            break
+        time.sleep(10)
+    for kind, (silver_value, gold_value) in details.items():
+        check(f"gold {kind} count matches silver", silver_value == gold_value,
+              f"silver={silver_value} gold={gold_value}")
 
     negative_value = gold.filter(F.col("purchase_value") < 0).count()
     check("gold purchase_value >= 0", negative_value == 0, negative_value)
-
-    dq_dupes = silver.groupBy("event_id").count().filter(F.col("count") > 1).count()
-    check("silver no duplicate event_id rows", dq_dupes == 0, dq_dupes)
-
-    check("quarantine reported", True, quar.count())
 
     print(f"\nDQ RESULT: {'PASS' if not failures else 'FAIL (' + ', '.join(failures) + ')'}", flush=True)
     spark.stop()

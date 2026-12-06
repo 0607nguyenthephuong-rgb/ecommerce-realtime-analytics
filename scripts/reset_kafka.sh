@@ -29,6 +29,28 @@ if [ "$(docker inspect -f '{{.State.Running}}' kafka)" != "true" ]; then
     exit 1
 fi
 
+# Deleting a topic does not delete the committed offsets of its consumer groups.
+# A worker that restarts with an old offset would skip or re-read data, so the
+# project's groups are removed too. Kafka refuses to delete a group that still
+# has live members, which is the signal to stop the worker first.
+CONSUMER_GROUPS=(
+    ecommerce-simple-recommendation   # recommendation.online_consumer
+    ecommerce-reco-projection         # recommendation.projection_consumer
+    flink-cep-purchases flink-cep-declines flink-rt-metrics flink-rt-declines
+)
+existing_groups="$(docker exec kafka /opt/kafka/bin/kafka-consumer-groups.sh \
+    --bootstrap-server "$BOOTSTRAP" --list)"
+for group in "${CONSUMER_GROUPS[@]}"; do
+    if grep -Fxq "$group" <<<"$existing_groups"; then
+        if ! docker exec kafka /opt/kafka/bin/kafka-consumer-groups.sh \
+            --bootstrap-server "$BOOTSTRAP" --delete --group "$group"; then
+            echo "ERROR: could not delete consumer group $group." >&2
+            echo "Stop the worker/Flink job that uses it, then run this script again." >&2
+            exit 1
+        fi
+    fi
+done
+
 for topic in "$ANALYTICS_TOPIC" "$PAYMENTS_TOPIC"; do
     if docker exec kafka /opt/kafka/bin/kafka-topics.sh \
         --list --bootstrap-server "$BOOTSTRAP" | grep -Fxq "$topic"; then
@@ -46,3 +68,5 @@ for topic in "$ANALYTICS_TOPIC" "$PAYMENTS_TOPIC"; do
 done
 
 echo "Kafka topics reset complete"
+echo "Note: reco_projection_offsets in PostgreSQL still holds the projection"
+echo "consumer's offsets for ecommerce.reco.* topics; they are not touched here."

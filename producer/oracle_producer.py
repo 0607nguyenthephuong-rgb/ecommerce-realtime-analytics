@@ -21,6 +21,10 @@ def create_producer(bootstrap_servers):
     })
 
 
+# Note: Oracle does not allow FETCH FIRST together with FOR UPDATE, so the
+# batch is cut with fetchmany(). Whether Oracle locks the whole pending set when
+# the cursor opens has not been measured; check it before running a backlog of
+# millions of rows.
 SELECT_PENDING = """
 SELECT outbox_id, topic, message_key, payload
   FROM payment_outbox
@@ -33,7 +37,17 @@ SELECT outbox_id, topic, message_key, payload
 # small enough for CLOB reads while amortising the round trips.
 DEFAULT_BATCH_SIZE = 500
 
+# Oracle allows at most 1000 expressions in an IN list (ORA-01795), so the
+# UPDATE that marks rows as published runs in chunks below that limit.
+UPDATE_CHUNK = 900
 
+# Consecutive failures tolerated before the relay gives up and exits.
+DEFAULT_MAX_RETRIES = 10
+
+
+def chunked(items, size):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
 
 
 def publish_batch(connection, producer, batch_size):
@@ -83,18 +97,20 @@ def publish_batch(connection, producer, batch_size):
                     f"Kafka did not confirm {pending} message(s): {errors}"
                 )
 
-            binds = {f"o{index}": outbox_id
-                     for index, outbox_id in enumerate(outbox_ids)}
-            placeholders = ", ".join(f":{name}" for name in binds)
-            cursor.execute(
-                "UPDATE payment_outbox SET published_at = SYSTIMESTAMP "
-                f"WHERE outbox_id IN ({placeholders}) AND published_at IS NULL",
-                binds,
-            )
-            if cursor.rowcount != len(outbox_ids):
+            updated = 0
+            for chunk in chunked(outbox_ids, UPDATE_CHUNK):
+                binds = {f"o{index}": outbox_id for index, outbox_id in enumerate(chunk)}
+                placeholders = ", ".join(f":{name}" for name in binds)
+                cursor.execute(
+                    "UPDATE payment_outbox SET published_at = SYSTIMESTAMP "
+                    f"WHERE outbox_id IN ({placeholders}) AND published_at IS NULL",
+                    binds,
+                )
+                updated += cursor.rowcount
+            if updated != len(outbox_ids):
                 raise RuntimeError(
                     f"Outbox rows changed during publish: expected "
-                    f"{len(outbox_ids)}, updated {cursor.rowcount}"
+                    f"{len(outbox_ids)}, updated {updated}"
                 )
             connection.commit()
             detail = ", ".join(f"{topic}={count}" for topic, count in topics.items())
@@ -115,31 +131,58 @@ def main():
         "--batch-size", type=int, default=DEFAULT_BATCH_SIZE,
         help="outbox rows published per Kafka flush and commit",
     )
+    parser.add_argument(
+        "--max-retries", type=int, default=DEFAULT_MAX_RETRIES,
+        help="consecutive failures tolerated before exiting (default 10)",
+    )
     parser.add_argument("--once", action="store_true",
                         help="publish all pending rows and exit")
     args = parser.parse_args()
-    if args.poll_seconds <= 0 or args.max_events < 0 or args.batch_size < 1:
+    if args.poll_seconds <= 0 or args.max_events < 0 or args.batch_size < 1 or args.max_retries < 0:
         parser.error(
             "poll-seconds must be positive, max-events nonnegative, "
-            "batch-size at least 1"
+            "batch-size at least 1, max-retries nonnegative"
         )
 
     producer = create_producer(args.bootstrap_servers)
-    published = 0
-    with connect_app() as connection:
-        print("Oracle outbox relay started", flush=True)
-        while not args.max_events or published < args.max_events:
-            limit = args.batch_size
-            if args.max_events:
-                limit = min(limit, args.max_events - published)
-            count = publish_batch(connection, producer, limit)
-            if count:
-                published += count
-            elif args.once:
-                break
-            else:
-                time.sleep(args.poll_seconds)
+    published = run_relay(args, producer)
     print(f"Oracle outbox relay complete: published={published}", flush=True)
+
+
+def run_relay(args, producer):
+    """Publish until done, reconnecting after transient Oracle/Kafka errors.
+
+    Rows are only marked published after Kafka confirms them, so a retry can
+    re-send a batch (at-least-once) but never loses one. After max_retries
+    consecutive failures the error is raised so a supervisor can notice.
+    """
+    published = 0
+    failures = 0
+    while True:
+        try:
+            with connect_app() as connection:
+                print("Oracle outbox relay started", flush=True)
+                while not args.max_events or published < args.max_events:
+                    limit = args.batch_size
+                    if args.max_events:
+                        limit = min(limit, args.max_events - published)
+                    count = publish_batch(connection, producer, limit)
+                    failures = 0
+                    if count:
+                        published += count
+                    elif args.once:
+                        break
+                    else:
+                        time.sleep(args.poll_seconds)
+            return published
+        except Exception as exc:
+            failures += 1
+            if failures > args.max_retries:
+                raise
+            delay = min(2 ** failures, 30)
+            print(f"Relay error ({failures}/{args.max_retries}): {exc}; "
+                  f"retrying in {delay}s", flush=True)
+            time.sleep(delay)
 
 
 if __name__ == "__main__":

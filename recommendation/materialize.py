@@ -23,7 +23,15 @@ def _json_default(value):
     return str(value)
 
 
-def materialize(bundle_path, postgres_dsn, index_path=None):
+PROFILE_HISTORY_KEEP = 3
+PROFILE_HISTORY_DDL = """CREATE TABLE IF NOT EXISTS reco_user_profile_history (
+  user_id bigint NOT NULL, profile_version text NOT NULL,
+  eligibility_valid_until timestamptz, data_as_of timestamptz NOT NULL,
+  payload jsonb NOT NULL, archived_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, profile_version))"""
+
+
+def materialize(bundle_path, postgres_dsn, index_path=None, price_prior=None):
     import psycopg
     from psycopg.types.json import Jsonb
     from pyspark.sql import SparkSession, functions as F
@@ -61,9 +69,25 @@ def materialize(bundle_path, postgres_dsn, index_path=None):
         cat_map = sparse_map(category, "category_affinity", "affinity")
         cat_shrunk = sparse_map(category, "category_shrunk", "shrunk_affinity")
         brand_map = sparse_map(brand, "brand_affinity", "affinity")
-        price_rows = price_rows.withColumn("mean", F.col("sum_wx") / F.col("sum_w")).withColumn(
-            "variance", F.greatest(F.col("sum_wx2") / F.col("sum_w") -
-                                  F.col("mean") * F.col("mean"), F.lit(0.0)))
+        if price_prior is None:
+            from .config import load_config
+            price_prior = load_config()["profile"]["price_prior_strength"]
+        # Shrink each user's category price moments toward the population's
+        # (same formula as profile_math.shrink_price, used by training replay).
+        population = price_rows.groupBy("category_id", "channel").agg(
+            (F.sum("sum_wx") / F.sum("sum_w")).alias("pop_mean"),
+            (F.sum("sum_wx2") / F.sum("sum_w")).alias("pop_second"))
+        price_rows = price_rows.join(population, ["category_id", "channel"], "left")
+        prior = F.lit(float(price_prior))
+        has_pop = F.col("pop_mean").isNotNull() & (prior > 0)
+        total = F.col("sum_w") + prior
+        price_rows = price_rows.withColumn("mean", F.when(has_pop,
+            (F.col("sum_wx") + prior * F.col("pop_mean")) / total).otherwise(
+            F.col("sum_wx") / F.col("sum_w"))).withColumn("second", F.when(has_pop,
+            (F.col("sum_wx2") + prior * F.col("pop_second")) / total).otherwise(
+            F.col("sum_wx2") / F.col("sum_w")))
+        price_rows = price_rows.withColumn(
+            "variance", F.greatest(F.col("second") - F.col("mean") * F.col("mean"), F.lit(0.0)))
         price_rows = price_rows.withColumn("price_value", F.struct(
             F.col("mean"), F.col("variance"), F.col("support")))
         price_category = price_rows.groupBy("user_id", "category_id").agg(
@@ -101,6 +125,20 @@ def materialize(bundle_path, postgres_dsn, index_path=None):
                     cursor.execute("DELETE FROM reco_category_candidates")
                     cursor.execute("DELETE FROM reco_brand_candidates")
                     cursor.execute("DELETE FROM reco_product")
+                    # Archive the profiles being replaced, then keep only the
+                    # newest PROFILE_HISTORY_KEEP archived versions per user.
+                    cursor.execute(PROFILE_HISTORY_DDL)
+                    cursor.execute("""INSERT INTO reco_user_profile_history
+                        (user_id,profile_version,eligibility_valid_until,data_as_of,payload)
+                        SELECT user_id,profile_version,eligibility_valid_until,data_as_of,payload
+                        FROM reco_user_profile WHERE profile_version <> %s
+                        ON CONFLICT (user_id,profile_version) DO NOTHING""", (manifest["run_id"],))
+                    cursor.execute("""DELETE FROM reco_user_profile_history h USING (
+                        SELECT user_id, profile_version, row_number() OVER (
+                            PARTITION BY user_id ORDER BY data_as_of DESC, archived_at DESC) AS n
+                        FROM reco_user_profile_history) old
+                        WHERE h.user_id=old.user_id AND h.profile_version=old.profile_version AND old.n > %s""",
+                        (PROFILE_HISTORY_KEEP,))
                     cursor.execute("DELETE FROM reco_user_profile")
                     for batch in _batches(profiles.toLocalIterator()):
                         values = []
@@ -171,6 +209,8 @@ def materialize(bundle_path, postgres_dsn, index_path=None):
                             cursor.executemany("INSERT INTO reco_item_neighbors(index_version,source_item,target_item,rank,score,support) VALUES (%s,%s,%s,%s,%s,%s)", batch)
                     else:
                         index_version = None
+                    cursor.execute("SELECT active_bundle, active_index FROM reco_control WHERE singleton=true FOR UPDATE")
+                    previous_bundle, previous_index = cursor.fetchone()
                     cursor.execute("""UPDATE reco_control SET active_bundle=%s,
                         active_index=CASE WHEN data_as_of IS NOT NULL AND %s < data_as_of
                                           THEN %s ELSE COALESCE(%s,active_index) END,
@@ -179,6 +219,16 @@ def materialize(bundle_path, postgres_dsn, index_path=None):
                         data_as_of=%s,source_frontier=%s,updated_at=now() WHERE singleton=true""",
                                    (manifest["run_id"], active_at, index_version, index_version,
                                     active_at, active_at, datetime.fromisoformat(manifest["source_frontier"])))
+                    # Keep the active version and the one before it (quick rollback);
+                    # older neighbor indexes and bundle trending rows are dropped so
+                    # the tables do not grow with every hourly/daily publication.
+                    cursor.execute("SELECT active_bundle, active_index FROM reco_control WHERE singleton=true")
+                    active_bundle, active_index = cursor.fetchone()
+                    keep_bundles = sorted({b for b in (active_bundle, previous_bundle, manifest["run_id"]) if b})
+                    keep_indexes = sorted({i for i in (active_index, previous_index) if i})
+                    cursor.execute("DELETE FROM reco_bundle_trending WHERE bundle_version <> ALL(%s)", (keep_bundles,))
+                    if keep_indexes:
+                        cursor.execute("DELETE FROM reco_item_neighbors WHERE index_version <> ALL(%s)", (keep_indexes,))
                     cursor.execute("""INSERT INTO reco_pipeline_runs
                         (run_id,config_hash,source_version,data_as_of,state,manifest)
                         VALUES (%s,%s,%s,%s,'PUBLISHED',%s)

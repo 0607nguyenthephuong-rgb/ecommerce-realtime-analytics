@@ -17,8 +17,8 @@ import org.apache.flink.util.Collector;
 import org.apache.flink.util.OutputTag;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.streaming.api.functions.ProcessFunction;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.OffsetResetStrategy;
+import org.apache.flink.kafka.shaded.org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.flink.kafka.shaded.org.apache.kafka.clients.consumer.OffsetResetStrategy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,9 +26,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.io.IOException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Analytics event stream to revisable sessions and rolling trending snapshots. */
 public class RecommendationJob {
+    private static final Logger LOG=LoggerFactory.getLogger(RecommendationJob.class);
     static final OutputTag<String> INVALID=new OutputTag<String>("invalid-analytics") {};
 
     public static class RecordSchema implements KafkaRecordDeserializationSchema<RawRecord> {
@@ -49,6 +52,8 @@ public class RecommendationJob {
                     node.put("source_topic",record.topic); node.put("source_partition",record.partition);
                     node.put("source_offset",record.offset); node.put("raw",record.raw);
                     ctx.output(INVALID,node.toString());
+                    LOG.warn("Bỏ qua sự kiện không hợp lệ ({}:{}@{}): {}",
+                        record.topic,record.partition,record.offset,error.getMessage());
                 } catch (Exception ignored) { throw new IllegalArgumentException(error); }
             }
         }
@@ -62,8 +67,7 @@ public class RecommendationJob {
                 if (topic.equals("ecommerce.reco.trending_snapshots"))
                     return (node.get("scope_type").asText()+":"+node.get("scope_key").asText())
                         .getBytes(StandardCharsets.UTF_8);
-                JsonNode key=topic.equals("ecommerce.reco.closed_sessions") ? node.get("session_key") :
-                    node.has("user_id") ? node.get("user_id") :
+                JsonNode key=node.has("user_id") ? node.get("user_id") :
                     node.has("session_key") ? node.get("session_key") : node.get("scope_key");
                 return key.asText().getBytes(StandardCharsets.UTF_8);
             } catch (Exception exc) { throw new IllegalArgumentException(exc); }
@@ -78,6 +82,7 @@ public class RecommendationJob {
             .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE).build();
     }
 
+    @SuppressWarnings("deprecation")
     public static void main(String[] args) throws Exception {
         String brokers=System.getenv().getOrDefault("RECO_KAFKA_BOOTSTRAP","kafka:19092");
         String topic=System.getenv().getOrDefault("RECO_ANALYTICS_TOPIC","ecommerce.events.replay");
@@ -93,7 +98,7 @@ public class RecommendationJob {
         SingleOutputStreamOperator<EventData> parsed=env.fromSource(source,WatermarkStrategy.noWatermarks(),"analytics")
             .uid("reco-analytics-source")
             .process(new ParseEvent()).uid("reco-event-parser");
-        parsed.getSideOutput(INVALID).sinkTo(sink(brokers,"ecommerce.reco.late_events"));
+        // Sự kiện không hợp lệ chỉ được ghi log (xem ParseEvent); không có topic dead-letter.
         DataStream<EventData> events=parsed
             .assignTimestampsAndWatermarks(WatermarkStrategy.<EventData>forBoundedOutOfOrderness(Duration.ofMinutes(5))
                 .withTimestampAssigner((event,recordTime) -> event.eventTime)
@@ -101,8 +106,6 @@ public class RecommendationJob {
         SingleOutputStreamOperator<String> sessions=events.keyBy(event -> event.userId)
             .process(new SessionOperator(epoch)).uid("reco-sessions");
         sessions.sinkTo(sink(brokers,"ecommerce.reco.session_snapshots"));
-        sessions.getSideOutput(SessionOperator.CLOSED).sinkTo(sink(brokers,"ecommerce.reco.closed_sessions"));
-        sessions.getSideOutput(SessionOperator.LATE).sinkTo(sink(brokers,"ecommerce.reco.late_events"));
         DataStream<TrendingOperator.Update> updates=sessions.getSideOutput(SessionOperator.ACCEPTED)
             .flatMap((EventData event,Collector<TrendingOperator.Update> out) -> {
                 double weight=event.eventType.equals("purchase") ? 6 :

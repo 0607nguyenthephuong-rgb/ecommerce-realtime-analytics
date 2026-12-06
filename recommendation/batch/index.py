@@ -1,6 +1,7 @@
 """Immutable neighbor index derived from a ready pair-statistics bundle."""
 import hashlib
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -44,6 +45,9 @@ def build_index(bundle_path, cutoff, config):
         rank = Window.partitionBy("source_item").orderBy(F.desc("score"), F.asc("target_item"))
         edges = edges.withColumn("rank", F.row_number().over(rank)).filter(
             F.col("rank") <= config["covisitation"]["neighbor_top_k"])
+        if destination.exists():
+            # No manifest.json (checked above) means an earlier run died half way.
+            shutil.rmtree(destination)
         destination.mkdir(parents=True, exist_ok=False)
         edges.select("source_item", "target_item", "score", "support", "rank").write.format("delta").save(str(destination / "neighbors"))
         result = {"index_version": version, "bundle_version": manifest["run_id"],

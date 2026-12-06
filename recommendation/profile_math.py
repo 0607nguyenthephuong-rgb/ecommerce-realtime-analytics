@@ -99,6 +99,30 @@ def price_channels(sessions, cutoff, history_days, half_life_days):
     return result
 
 
+def shrink_price(user_channels, population, prior):
+    """Pull each user's category price moments toward the population's.
+
+    `user_channels` and `population` are price_channels() results (population is
+    computed over all users' sessions). With sum_w as the amount of evidence:
+    shrunk = (user_sum + prior * population_mean) / (sum_w + prior), applied to
+    the first and second moments; a category without population data is kept.
+    """
+    result = {}
+    for category, channels in user_channels.items():
+        result[category] = {}
+        for channel, moment in channels.items():
+            pop = population.get(category, {}).get(channel)
+            if not pop or pop["sum_w"] <= 0 or prior <= 0:
+                result[category][channel] = dict(moment)
+                continue
+            total = moment["sum_w"] + prior
+            mean = (moment["sum_wx"] + prior * pop["sum_wx"] / pop["sum_w"]) / total
+            second = (moment["sum_wx2"] + prior * pop["sum_wx2"] / pop["sum_w"]) / total
+            result[category][channel] = {**moment, "mean": mean,
+                                         "variance": max(second - mean * mean, 0.0)}
+    return result
+
+
 def repeat_profile(sessions, cutoff, history_days):
     start = calendar_window_start(cutoff, history_days)
     purchases = defaultdict(dict)

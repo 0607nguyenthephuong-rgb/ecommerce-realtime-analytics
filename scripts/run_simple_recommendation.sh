@@ -27,26 +27,42 @@ fi
 docker compose up -d kafka postgres
 bash scripts/setup_recommendation.sh
 
-if [[ -s "$STATE/api.pid" ]] && kill -0 "$(cat "$STATE/api.pid")" 2>/dev/null; then
+PYTHON_BIN="${PYTHON_BIN:-python}"
+PORT="${RECO_API_PORT:-8000}"
+
+alive() { [[ -s "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
+
+if alive "$STATE/api.pid"; then
     echo "ERROR: advanced recommendation API is already running (PID $(cat "$STATE/api.pid"))." >&2
     echo "Stop it first: bash scripts/run_recommendation.sh stop-online" >&2
     exit 1
 fi
 
-if [[ -s "$STATE/simple-api.pid" ]] && kill -0 "$(cat "$STATE/simple-api.pid")" 2>/dev/null; then
-    echo "Simple recommendation API already running (PID $(cat "$STATE/simple-api.pid"))."
-    exit 0
-fi
-rm -f "$STATE/simple-api.pid"
-if [[ -s "$STATE/simple-worker.pid" ]] && ! kill -0 "$(cat "$STATE/simple-worker.pid")" 2>/dev/null; then
+# Start whatever is not running yet, so a half-started state is repaired.
+if ! alive "$STATE/simple-worker.pid"; then
     rm -f "$STATE/simple-worker.pid"
-fi
-if [[ ! -s "$STATE/simple-worker.pid" ]]; then
-    nohup python -m recommendation.online_consumer > logs/reco_simple_worker.log 2>&1 &
+    nohup "$PYTHON_BIN" -m recommendation.online_consumer > logs/reco_simple_worker.log 2>&1 &
     echo $! > "$STATE/simple-worker.pid"
 fi
-nohup python -m recommendation.cli serve > logs/reco_simple_api.log 2>&1 &
-echo $! > "$STATE/simple-api.pid"
-echo "Simple recommendation API started: http://127.0.0.1:8000"
-echo "Kafka recommendation worker PID: $(cat "$STATE/simple-worker.pid")"
-echo "Log: $ROOT/logs/reco_simple_api.log"
+if alive "$STATE/simple-api.pid"; then
+    echo "Simple recommendation API already running (PID $(cat "$STATE/simple-api.pid"))."
+else
+    rm -f "$STATE/simple-api.pid"
+    nohup "$PYTHON_BIN" -m recommendation.cli serve > logs/reco_simple_api.log 2>&1 &
+    echo $! > "$STATE/simple-api.pid"
+fi
+
+# Do not report success before the API answers.
+for _ in $(seq 1 30); do
+    if "$PYTHON_BIN" -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=2)' \
+        "http://127.0.0.1:$PORT/health/live" >/dev/null 2>&1; then
+        echo "Simple recommendation API started: http://127.0.0.1:$PORT"
+        echo "Kafka recommendation worker PID: $(cat "$STATE/simple-worker.pid")"
+        echo "Log: $ROOT/logs/reco_simple_api.log"
+        exit 0
+    fi
+    sleep 1
+done
+echo "ERROR: the API did not answer on port $PORT within 30 s. Last log lines:" >&2
+tail -n 15 logs/reco_simple_api.log >&2 || true
+exit 1

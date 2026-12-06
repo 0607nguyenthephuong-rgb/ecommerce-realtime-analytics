@@ -14,8 +14,16 @@ state.savepoints.dir: file:///opt/flink/state/savepoints
 execution.checkpointing.interval: 10s
 execution.checkpointing.min-pause: 5s
 execution.checkpointing.timeout: 60s
+# Kept after a cancel so the job can be restored, which also means old
+# checkpoints pile up in the volume; delete them from /opt/flink/state/checkpoints
+# when they are no longer needed.
 execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
 
 restart-strategy.type: fixed-delay
 restart-strategy.fixed-delay.attempts: 20
 restart-strategy.fixed-delay.delay: 5s
+
+# Mounting this file replaces the image's own config.yaml, which carries the
+# Java 17 --add-opens/--add-exports flags. Without them a DataStream job
+# (flink-recommendation) fails at submit with InaccessibleObjectException.
+env.java.opts.all: --add-exports=java.base/sun.net.util=ALL-UNNAMED --add-exports=java.rmi/sun.rmi.registry=ALL-UNNAMED --add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED --add-exports=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED --add-exports=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED --add-exports=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED --add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.text=ALL-UNNAMED --add-opens=java.base/java.time=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.locks=ALL-UNNAMED

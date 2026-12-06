@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import time
 from datetime import datetime
 
 import psycopg
@@ -11,6 +12,15 @@ from psycopg.types.json import Jsonb
 
 LOG = logging.getLogger(__name__)
 TOPICS = ("ecommerce.reco.session_snapshots", "ecommerce.reco.trending_snapshots")
+RETRY_SECONDS = float(os.environ.get("RECO_PROJECTION_RETRY_SECONDS", "5"))
+
+
+class EpochAhead(Exception):
+    """The stream is ahead of reco_control.stream_epoch; wait for the epoch bump."""
+
+
+class PoisonMessage(Exception):
+    """The message can never be applied (not JSON, missing fields); skip it."""
 
 
 def project_message(cursor, topic, value, active_epoch):
@@ -19,7 +29,7 @@ def project_message(cursor, topic, value, active_epoch):
     if epoch < active_epoch:
         return
     if epoch > active_epoch:
-        raise ValueError(f"stream epoch {epoch} differs from active epoch {active_epoch}")
+        raise EpochAhead(f"stream epoch {epoch} is ahead of active epoch {active_epoch}")
     revision = int(value["revision"])
     if topic == TOPICS[0]:
         user_id = int(value["user_id"])
@@ -75,38 +85,80 @@ def project_message(cursor, topic, value, active_epoch):
         raise ValueError(f"unknown projection topic {topic}")
 
 
+def apply_message(connection, group, topic, partition, offset, payload):
+    """Project one message and its offset in one transaction; returns the offset to commit in Kafka."""
+    with connection.transaction():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT stream_epoch FROM reco_control WHERE singleton=true FOR SHARE")
+            epoch = cursor.fetchone()[0]
+            cursor.execute("""SELECT next_offset FROM reco_projection_offsets
+                WHERE consumer_group=%s AND topic=%s AND partition=%s FOR UPDATE""",
+                (group, topic, partition))
+            row = cursor.fetchone()
+            commit_offset = max(row[0], offset + 1) if row else offset + 1
+            if row is None or row[0] <= offset:
+                try:
+                    with connection.transaction():  # savepoint: a bad payload must not poison the offset row
+                        project_message(cursor, topic, payload, epoch)
+                except (KeyError, TypeError, ValueError, AttributeError, psycopg.errors.DataError) as error:
+                    raise PoisonMessage(str(error)) from error
+                cursor.execute("""INSERT INTO reco_projection_offsets
+                    (consumer_group,topic,partition,next_offset)
+                    VALUES (%s,%s,%s,%s)
+                    ON CONFLICT(consumer_group,topic,partition)
+                    DO UPDATE SET next_offset=excluded.next_offset,updated_at=now()""",
+                    (group, topic, partition, offset + 1))
+    return commit_offset
+
+
 def consume(bootstrap, dsn, group="ecommerce-reco-projection", poll_seconds=1.0):
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group,
                          "enable.auto.commit": False, "auto.offset.reset": "earliest",
                          "isolation.level": "read_committed"})
     consumer.subscribe(list(TOPICS))
+    connection = None
     try:
-        with psycopg.connect(dsn) as connection:
-            while True:
-                message = consumer.poll(poll_seconds)
-                if message is None:
-                    continue
-                if message.error():
-                    raise RuntimeError(str(message.error()))
+        while True:
+            message = consumer.poll(poll_seconds)
+            if message is None:
+                continue
+            if message.error():
+                raise RuntimeError(str(message.error()))
+            topic, partition, offset = message.topic(), message.partition(), message.offset()
+            try:
                 payload = json.loads(message.value())
-                with connection.transaction():
-                    with connection.cursor() as cursor:
-                        cursor.execute("SELECT stream_epoch FROM reco_control WHERE singleton=true FOR SHARE")
-                        epoch = cursor.fetchone()[0]
-                        cursor.execute("""SELECT next_offset FROM reco_projection_offsets
-                            WHERE consumer_group=%s AND topic=%s AND partition=%s FOR UPDATE""",
-                            (group, message.topic(), message.partition()))
-                        row = cursor.fetchone()
-                        commit_offset = max(row[0], message.offset()+1) if row else message.offset()+1
-                        if row is None or row[0] <= message.offset():
-                            project_message(cursor, message.topic(), payload, epoch)
-                            cursor.execute("""INSERT INTO reco_projection_offsets
-                                (consumer_group,topic,partition,next_offset)
-                                VALUES (%s,%s,%s,%s)
-                                ON CONFLICT(consumer_group,topic,partition)
-                                DO UPDATE SET next_offset=excluded.next_offset,updated_at=now()""",
-                                (group, message.topic(), message.partition(), message.offset()+1))
-                consumer.commit(offsets=[TopicPartition(message.topic(), message.partition(),
-                                                        commit_offset)], asynchronous=False)
+                if not isinstance(payload, dict):
+                    raise ValueError("payload is not an object")
+            except (TypeError, ValueError) as error:
+                LOG.warning("skipping unreadable message %s[%s]@%s: %s", topic, partition, offset, error)
+                consumer.commit(offsets=[TopicPartition(topic, partition, offset + 1)],
+                                asynchronous=False)
+                continue
+            while True:  # retry this message until it is applied or recognised as poison
+                try:
+                    if connection is None or connection.closed:
+                        connection = psycopg.connect(dsn)
+                    commit_offset = apply_message(connection, group, topic, partition, offset, payload)
+                    break
+                except PoisonMessage as error:
+                    LOG.warning("skipping invalid message %s[%s]@%s: %s", topic, partition, offset, error)
+                    commit_offset = offset + 1
+                    break
+                except EpochAhead as error:
+                    LOG.warning("%s; waiting %.0fs", error, RETRY_SECONDS)
+                    time.sleep(RETRY_SECONDS)
+                except psycopg.Error as error:
+                    LOG.warning("database error, reconnecting in %.0fs: %s", RETRY_SECONDS, error)
+                    if connection is not None:
+                        try:
+                            connection.close()
+                        except psycopg.Error:
+                            pass
+                    connection = None
+                    time.sleep(RETRY_SECONDS)
+            consumer.commit(offsets=[TopicPartition(topic, partition, commit_offset)],
+                            asynchronous=False)
     finally:
         consumer.close()
+        if connection is not None and not connection.closed:
+            connection.close()

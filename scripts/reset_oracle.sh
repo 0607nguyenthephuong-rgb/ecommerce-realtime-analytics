@@ -12,7 +12,7 @@ if [[ -n "$running_jobs" ]]; then
     exit 1
 fi
 
-python - <<'PY'
+"${PYTHON_BIN:-python}" - <<'PY'
 from ingestion.oracle_payments import connect_app
 
 # Delete children before parents to satisfy the payment table foreign keys.

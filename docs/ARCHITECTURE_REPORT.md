@@ -180,7 +180,7 @@ ECOMMERCE_DATA_DIR=data/clean bash scripts/run_producer.sh \
     --max-events 1000000 --speed 100000 --decline-rate 0.05
 
 # B. Realtime demo + CEP
-PYTHON_BIN=/home/quyen/miniforge3/envs/ecommerce/bin/python bash scripts/mode.sh demo
+PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/mode.sh demo
 python scripts/gen_demo_traffic.py --rate 5 --decline-pct 20 --card-testing-every 30
 
 # C. Maintenance
@@ -197,7 +197,7 @@ bash scripts/reset_kafka.sh   # after archiving the lakehouse
 bash scripts/reset_oracle_fast.sh
 ```
 
-Dashboards: Grafana 3000 (admin/admin) - Flink UI 8081 - Kafdrop 9000 - History 18080.
+Dashboards: Grafana 3000 (`admin` / `$GRAFANA_ADMIN_PASSWORD`, mặc định `admin` — đổi trong `.env` khi không chạy cục bộ) - Flink UI 8081 - Kafdrop 9000 - History 18080.
 
 ## 9. Assumptions
 
@@ -221,7 +221,7 @@ Dashboards: Grafana 3000 (admin/admin) - Flink UI 8081 - Kafdrop 9000 - History 
 
 ```bash
 git checkout <branch>
-conda activate ecommerce
+source .venv/bin/activate
 bash scripts/fetch_jars.sh
 bash scripts/mode.sh backfill && bash scripts/run_pipeline.sh     # terminal 1
 ECOMMERCE_DATA_DIR=data/clean bash scripts/run_producer.sh --max-events 1000000 \

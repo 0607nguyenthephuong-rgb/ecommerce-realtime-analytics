@@ -35,7 +35,7 @@ if [[ "${ECOMMERCE_EXCLUDE_TRAINING_MONTH:-1}" == "1" ]]; then
     echo "Excluded training CSV: $TRAINING_FILE"
 fi
 
-exec python -m producer.producer \
+exec "$PYTHON_BIN" -m producer.producer \
     --data-dir "$DATA_DIR" \
     --analytics-topic "$ANALYTICS_TOPIC" \
     --payments-topic "$PAYMENTS_TOPIC" \

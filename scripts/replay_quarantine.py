@@ -53,7 +53,12 @@ def main():
                 line = line.strip()
                 if not line:
                     continue
-                producer.produce(args.topic, value=line.encode("utf-8"))
+                while True:
+                    try:
+                        producer.produce(args.topic, value=line.encode("utf-8"))
+                        break
+                    except BufferError:
+                        producer.poll(0.5)  # queue full: let deliveries drain it
                 sent += 1
                 if sent % 500 == 0:
                     producer.poll(0)
@@ -79,7 +84,9 @@ def main():
         target = Path(args.export)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("w", encoding="utf-8") as handle:
-            for row in quarantine.select("raw_json").collect():
+            # toLocalIterator streams one partition at a time instead of
+            # collecting the whole table into driver memory.
+            for row in quarantine.select("raw_json").toLocalIterator():
                 if row["raw_json"]:
                     handle.write(row["raw_json"] + "\n")
         print(f"exported to {target}")

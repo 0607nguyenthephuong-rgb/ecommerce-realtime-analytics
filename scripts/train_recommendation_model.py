@@ -10,11 +10,10 @@ from pathlib import Path
 
 def run_cli(*arguments):
     command = [sys.executable, "-m", "recommendation.cli", *map(str, arguments)]
-    completed = subprocess.run(command, text=True, capture_output=True)
+    # stderr is inherited so training progress shows live; stdout carries the JSON result.
+    completed = subprocess.run(command, text=True, stdout=subprocess.PIPE)
     if completed.stdout:
         print(completed.stdout, end="")
-    if completed.stderr:
-        print(completed.stderr, end="", file=sys.stderr)
     if completed.returncode:
         raise SystemExit(completed.returncode)
     for line in reversed(completed.stdout.splitlines()):
@@ -61,9 +60,10 @@ def main():
     model = run_cli("train", *common)
     version = model["model_version"]
     metrics = run_cli("evaluate", *common, "--model-version", version)
+    calibration = run_cli("calibrate", *common, "--model-version", version)
     ndcg = metrics.get("ndcg@20")
     summary = {"dataset": args.dataset_version, "replay": replay,
-               "labeled": labeled, "model": model, "metrics": metrics,
+               "labeled": labeled, "model": model, "metrics": metrics, "calibration": calibration,
                "activated": False}
     if args.activate:
         if ndcg is None or ndcg < args.min_ndcg_at_20:

@@ -1,4 +1,12 @@
 -- Realtime serving tables for the Flink fast path (Phase 1).
+--
+-- NOTE: despite the folder name "init", docker-compose.yml does NOT mount this
+-- directory into /docker-entrypoint-initdb.d. Apply it with
+-- scripts/init_rt_tables.sh (idempotent).
+--
+-- NOTE: rt_payment_minute holds 5-SECOND tumbling windows (see
+-- deploy/flink/sql/rt_payment_metrics.sql), not one-minute windows. The name is
+-- kept because the Flink job, the Grafana dashboard and v_rt_latency use it.
 
 CREATE TABLE IF NOT EXISTS rt_payment_minute (
     window_start     timestamptz    NOT NULL,

@@ -34,7 +34,7 @@ an idempotency ledger so the same event does not update the session twice.
 
 ```text
 ecommerce/
-├── data/                 # Local input CSV files (not tracked by Git)
+├── data/                 # Local input CSV files, e.g. 2019-Oct.csv / 2019-Nov.csv from Kaggle (not tracked by Git)
 ├── examples/             # Small sample CSV for a quick run
 ├── ingestion/            # Optional legacy Oracle payment simulation
 ├── notebooks/            # Read-only Bronze, Silver, and Gold inspection
@@ -45,7 +45,7 @@ ecommerce/
 ├── configs/              # Recommendation settings
 ├── deploy/               # PostgreSQL migration and Flink configuration
 ├── scripts/              # Pipeline, producer, recommendation commands
-├── tests/                # Pipeline and payment checks
+├── tests/                # Pipeline, payment and recommendation checks
 ├── lakehouse/            # Generated tables and streaming checkpoints
 ├── logs/                 # Generated job logs
 ├── docker-compose.yml    # Kafka, PostgreSQL, optional Oracle and Flink profile
@@ -62,11 +62,30 @@ The first command trains the model and builds the initial product/candidate
 catalogue from the first CSV month. The second command runs one API process.
 
 ```bash
-conda activate ecommerce
+python3 -m venv .venv && source .venv/bin/activate   # once; later: source .venv/bin/activate
 python -m pip install -r requirements.txt -r requirements-recommendation.txt
 bash scripts/train_simple_recommendation.sh
 bash scripts/run_simple_recommendation.sh
 ```
+
+To run the test suite, install the test set instead
+(`python -m pip install -r requirements-test.txt`) and run `python -m pytest tests/`.
+The Spark and Oracle tests under `tests/` need Spark/Delta and a running Oracle;
+the recommendation unit tests do not.
+
+Two settings worth knowing before using real traffic:
+
+- `clock.mode` in `configs/recommendation.yaml` is `replay` by default, which
+  suits replaying old CSV months. With real users switch it to `live`, otherwise
+  sessions and profiles are never reported stale or expired. Read the comment
+  at the top of that file before changing it: it changes `config_hash`, and an
+  incremental refresh then requires an explicit backfill.
+- The worker deletes online idempotency/result rows older than 7 days
+  (`RECO_ONLINE_EVENT_RETENTION_DAYS`). An event id retried after that window is
+  processed again.
+
+The Oracle container is legacy and large, so it only starts when named
+(`docker compose up -d oracle`); a plain `docker compose up -d` skips it.
 
 For each browser event, call one endpoint. Its response includes the new
 recommendations immediately:
@@ -183,14 +202,14 @@ Oracle, Spark, and Flink are not started in this mode.
 
 ## Run the full simple streaming flow
 
-Run all commands from the repository root with the `ecommerce` conda
-environment active.
+Run all commands from the repository root with the project virtual environment
+(`.venv`, `source .venv/bin/activate`) active.
 
 ### One-time setup and training
 
 ```bash
-cd /mnt/c/Users/thaip/Desktop/ecommerce
-conda activate ecommerce
+cd /path/to/ecommerce-realtime-analytics
+source .venv/bin/activate
 
 # Only needed once for this environment.
 python -m pip install -r requirements.txt -r requirements-recommendation.txt
@@ -227,8 +246,8 @@ bash scripts/run_simple_recommendation.sh stop
 Open a second terminal:
 
 ```bash
-cd /mnt/c/Users/thaip/Desktop/ecommerce
-conda activate ecommerce
+cd /path/to/ecommerce-realtime-analytics
+source .venv/bin/activate
 
 # The earliest training month is excluded automatically.
 bash scripts/run_online_producer.sh --speed 100
@@ -286,16 +305,16 @@ LIMIT 20;
 ## Full analytics pipeline (optional)
 
 Use WSL or Linux with Docker Compose, Java for local Spark, Spark 3.5.8
-(`spark-submit` on `PATH`), Maven 3.9+, and the `ecommerce` conda environment.
+(`spark-submit` on `PATH`), Maven 3.9+, and the project virtual environment (`.venv`).
 Run commands from the repository root. The Flink service uses the
 `recommendation` Compose profile; Spark runs on the WSL host. Install both
 dependency sets once:
 
 ```bash
-conda activate ecommerce
+source .venv/bin/activate
 python -m pip install -r requirements.txt -r requirements-recommendation.txt
-export PYSPARK_PYTHON="$CONDA_PREFIX/bin/python"
-export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
+export PYSPARK_PYTHON="$VIRTUAL_ENV/bin/python"
+export PYSPARK_DRIVER_PYTHON="$VIRTUAL_ENV/bin/python"
 docker compose up -d kafka postgres
 ```
 
@@ -303,7 +322,7 @@ PostgreSQL is exposed to the WSL host on `127.0.0.1:5433`; Docker services
 use `postgres:5432` internally. This avoids a collision with a local host
 PostgreSQL that commonly occupies port 5432.
 
-Repeat the `conda activate` and two `PYSPARK_*` exports in each new terminal
+Repeat the `source .venv/bin/activate` and two `PYSPARK_*` exports in each new terminal
 that runs Spark.
 
 ### 1. Reserve the first CSV month for offline model training
@@ -346,7 +365,7 @@ to Kafka. `run_online_producer.sh` excludes the same earliest training CSV, so
 with the included data it starts from `2019-Nov.csv`:
 
 ```bash
-conda activate ecommerce
+source .venv/bin/activate
 bash scripts/run_online_producer.sh --speed 100000
 ```
 
@@ -373,9 +392,9 @@ the Spark backfill has room. Activate the environment in a new terminal and
 inspect the Silver version, date range, and row count:
 
 ```bash
-conda activate ecommerce
-export PYSPARK_PYTHON="$CONDA_PREFIX/bin/python"
-export PYSPARK_DRIVER_PYTHON="$CONDA_PREFIX/bin/python"
+source .venv/bin/activate
+export PYSPARK_PYTHON="$VIRTUAL_ENV/bin/python"
+export PYSPARK_DRIVER_PYTHON="$VIRTUAL_ENV/bin/python"
 python -m recommendation.cli inspect
 bash scripts/setup_recommendation.sh
 ```
@@ -396,6 +415,8 @@ export RECO_INDEX_ID=replace_with_index_version
 python -m recommendation.cli materialize \
   --bundle-version "$RECO_BUNDLE_ID" --index-version "$RECO_INDEX_ID"
 ```
+
+Without the Kafka and Spark streaming jobs, `python scripts/load_sample_to_silver.py` writes the offline training sample (`data/training/2019-Oct.jsonl`) into the Silver table, so the three commands above run on the same events the model was trained on (use `2019-11-01T00:00:00Z` for both values). It refuses to overwrite an existing Silver table.
 
 The first two commands print the IDs used by `materialize`. The bundle and
 index are stored under `lakehouse/gold_ml/`; `materialize` publishes them to
@@ -480,14 +501,14 @@ jobs running.
 Open [`notebooks/inspect_lakehouse.ipynb`](notebooks/inspect_lakehouse.ipynb) in VS Code with the `ecommerce` Python kernel. The notebook reads Bronze as Parquet and Silver/Gold as Delta tables, then shows schemas, row counts, sample records, and Parquet file paths. It does not write to the lakehouse. One-time kernel setup, if needed:
 
 ```bash
-conda activate ecommerce
+source .venv/bin/activate
 python -m pip install ipykernel
 python -m ipykernel install --user --name ecommerce --display-name "Python (ecommerce)"
 ```
 
 ## Script guide
 
-Run these commands from the project root, after activating the conda environment:
+Run these commands from the project root, after activating the virtual environment (`source .venv/bin/activate`):
 
 | Script | When to run it |
 | --- | --- |
@@ -530,8 +551,43 @@ bash scripts/reset_kafka.sh
 bash scripts/run_online_pipeline.sh
 ```
 
-The recommendation implementation and scale limits are documented in
-[implementation status](docs/RECOMMENDATION_IMPLEMENTATION.md). To verify the
+Scale limits and core contracts are listed under "Limits and contracts" at the
+end of this file; the operating steps are in
+[docs/RECOMMENDATION_RUNBOOK.md](docs/RECOMMENDATION_RUNBOOK.md). To verify the
 wiring without changing existing services or lakehouse data, run
 `bash scripts/smoke_recommendation.sh` after installing the recommendation
 dependencies.
+
+## Operating notes
+
+- **Tests:** `python -m pip install -r requirements-test.txt`, then `python -m pytest tests/`. Oracle and Postgres integration tests skip themselves when the service or `RECO_TEST_POSTGRES_DSN` is missing. The Java part is tested with `cd flink-recommendation && mvn -o package`.
+- **Worker and API:** `RECO_DB_POOL_MAX` (API connection pool, default 10) and `RECO_WORKER_COMMIT_EVERY` (Kafka commit batch, default 50) are documented in `.env.example`.
+- **Retention:** `scripts/compact.sh` refuses a Delta retention shorter than 7 days unless `--allow-short-retention` is passed; run a recommendation refresh before the retention window ends. `scripts/materialize` keeps the active and previous bundle.
+- **Flink SQL (real-time dashboards):** `scripts/flink_submit.sh` renders the SQL with `scripts/render_flink_sql.py`, skips jobs that already run, and `scripts/prune_rt_tables.sh [HOURS]` trims the `rt_*` tables.
+- **Flink Java job:** invalid or too-late events are logged as warnings by the job; there are no `closed_sessions` / `late_events` topics any more.
+- **Flink Java job and the shared cluster:** the job jar must not bundle its own Kafka connector (the cluster already has the shaded SQL connector in `/opt/flink/lib`), and `deploy/flink/conf/flink-conf.yaml` carries the Java 17 `--add-opens` flags. Both were needed for `bash scripts/run_recommendation.sh build` + `start-online` to work.
+- **`checkpoint.pptx`** is a snapshot of the project at the course checkpoint (Oracle, outbox, Bronze/Silver/Gold). It does not describe the recommendation system.
+
+## Limits and contracts
+
+Core contracts
+- Event-time cutoff is exclusive for features. Labels use future purchases after the query through the configured horizon and exclude censored queries.
+- Calendar windows are UTC. Session gap is inclusive at exactly 30 minutes; finality waits for gap plus allowed lateness.
+- A model is used only if its checksum and ordered feature registry match; otherwise the API ranks by retrieval score and reports `model_version: null`.
+- Kafka delivery is at least once. The PostgreSQL projection is idempotent (absolute snapshots, revisions, epochs, DB-first offset commit); there is no end-to-end exactly-once claim.
+- User category price moments are shrunk toward the population mean with `profile.price_prior_strength` pseudo-sessions, both in the training replay and in the serving materialization. `materialize` keeps the three previous profile versions per user in `reco_user_profile_history`.
+
+Measured and known limits
+- **Incremental refresh** (`scripts/benchmark_refresh.py`, synthetic Silver, 1% new events, local Spark, 4 GB driver): 200k events: backfill 100 s, refresh 93 s. 2M events: backfill 228 s, refresh 130 s. The new bundle is as large as the old one (about 540 MB at 2M events), because the derived tables are rewritten in full. Only the changed users and products are re-sessionized, so the saving is compute, not output size. Hourly refreshes of tens of millions of events are not proven; run the benchmark at your size first.
+- The Python replay used for training is a bounded reference implementation (100,000 events, 5,000 queries, quadratic work); it is not a full-volume training pipeline.
+- `schedule` advances one business hour per cycle from an operator-provided frontier file. Verified source frontiers and automatic retraining/promotion are not included; model training, evaluation and activation are explicit commands.
+- A category trending scope is only re-emitted while that category receives events, so a quiet category keeps its last list until new events arrive. Global trending is unaffected.
+- The Flink Java job was run on a real cluster (submit, invalid events, sessions, tombstones, savepoint restore, TaskManager kill, PostgreSQL restart). The Oracle path was verified against Oracle Database Free 23ai (schema init, payment integration test, `reset_oracle_fast.sh`); the outbox relay under sustained load was not.
+- **Training output:** `recommendation.train` prints a progress table per epoch (one boosting round) to stderr: train/validation NDCG@10 and @20, the best validation score so far, elapsed time, then the best epoch and the top features by gain. Every model folder also gets `training_log.json` (full history and feature importance). Print every N epochs with `RECO_TRAIN_LOG_EVERY` (default 10).
+- **Evaluation report:** `recommendation.cli evaluate` returns the model's Recall@20/NDCG@20, the same metrics for two baselines (`retrieval_rrf`, `popularity_7d`) and `candidate_recall`, the share of future purchases that retrieval put among the candidates (the ceiling for Recall). The same report is repeated under `by_user_group` for users with a usable long-term profile (`eligible`) and the rest (`not_eligible`), to judge whether the ranker should serve both.
+- **Demo UI:** `uvicorn ui.app:app --port 8088`, then open `http://localhost:8088`. Six pages: architecture with live component status (green running, yellow switched off on purpose because Flink and Spark share the RAM, red down), flow 1 (an editable table of simulated payments with natural pacing, charts and fraud alerts, a button to clear history), flow 2 (two modes, returning customer with a long-term profile and new customer without one; product cards with calibrated probability, per-item explanation from LightGBM SHAP values, rank changes after simulated clicks, a pipeline strip and a side-by-side comparison), model results, the lakehouse and operations. See `ui/README.md`. Events simulated from the UI carry a time on the data clock (`data_as_of` or just after the user's last event); never send events stamped with the wall clock to a replay-mode dataset (the worker prunes profiles against `data_as_of` in replay mode as a safeguard). Helper endpoints of the API: `GET /v1/demo/users` (only users with at least one completed session), `GET /v1/users/{id}/state`, `GET /v1/products?ids=`, and `explain=true` on `/v1/recommendations`, whose response also reports `candidate_count` and `source_counts` (candidates per retrieval source).
+- **Probability and minimum confidence:** LambdaRank scores only order items. `recommendation.cli calibrate` (also run by `train_recommendation_model.py`) fits a Platt curve on the validation period (all queries, so the share of positives is real) and saves `calibration.json` next to the model, with a reliability table and a threshold table measured on the test period. The API then adds `probability` to every item (chance it is carted or bought within 24 h) and drops items below `min_probability`, given per request (`?min_probability=0.02`) or as the default `RECO_MIN_PROBABILITY` (0 = off). If nothing passes, `items` is empty and `fallback_reason` is `below_min_probability`. Probabilities are small because a candidate is rarely bought (base rate about 0.07 %), so useful thresholds are around 0.01 to 0.05, not 0.5.
+- **Training labels:** a candidate scores 2 if bought within the horizon, 1 if only added to the cart, else 0 (`training.label_gain`); Recall/NDCG still count purchases only. Training queries are taken at 1, 3, 6 and 12 positive events of a session (`training.query_positive_event_positions`).
+- **Training and serving score candidates the same way:** both stores call `recommendation/candidate_policy.py`, and the replay computes the same product counters as the Spark bundle; `tests/recommendation/test_candidate_parity.py` guards this. Models trained before this change must be retrained.
+- **Replay (training data):** `recommendation/replay.py` first finds every possible training query, then samples at most `resources.reference_query_cap` (5000) of them by a stable hash across the whole period (override once with `RECO_REPLAY_QUERIES`, e.g. `RECO_REPLAY_QUERIES=3000`), and prints `[replay] n/N queries ... est. remaining` to stderr. The item neighbour index is rebuilt once per day, like serving reuses the index of the last bundle. The dataset is written to `<name>.partial` and renamed when complete, so an interrupted replay can simply be rerun. Measured on 100k events: about 0.4 s per query on average, so 5000 queries take roughly 30 to 60 minutes.
+

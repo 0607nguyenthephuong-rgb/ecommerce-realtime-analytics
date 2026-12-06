@@ -16,6 +16,16 @@ The realtime path uses the **Kafka record timestamp** (`METADATA FROM 'timestamp
 row time, not the payload `event_time`: the replayed dataset carries 2019 timestamps,
 so windows and the dashboard have to follow wall-clock time.
 
+## Which Compose file starts Flink
+
+Flink itself is started from the **main** `docker-compose.yml`
+(`docker compose --profile recommendation up -d flink-jobmanager flink-taskmanager`);
+`scripts/mode.sh`, `scripts/flink_submit.sh` and `scripts/run_recommendation.sh`
+all expect that. `deploy/flink/docker-compose.flink.yml` starts Grafana and
+Kafdrop by default. It also contains a second copy of the Flink services under
+the `flink-standalone` profile (off by default), because both files give the
+containers the same names and cannot run together. Use only one of them.
+
 ## Prerequisites
 
 - Main stack running: `docker compose up -d postgres kafka oracle`
@@ -79,3 +89,23 @@ docker exec ecommerce-postgres psql -U ecommerce -d ecommerce \
 | Windows never close | Idle partition blocks the watermark | `table.exec.source.idle-timeout=5s` is already set |
 | Grafana shows "No data" | Panel used 2019 `event_time` | use `window_start` (Kafka time) |
 | Network not found | Main stack is down | `docker compose up -d postgres kafka oracle` |
+
+## Operating notes
+
+- **Submitting twice is safe.** `scripts/flink_submit.sh` skips a job that is
+  already running (by pipeline name), so `mode.sh demo` can be repeated.
+- **Settings reach the SQL at submit time.** The SQL files hold the development
+  defaults; `scripts/render_flink_sql.py` fills in `ECOMMERCE_TOPIC`,
+  `ECOMMERCE_PAYMENTS_TOPIC` and `ECOMMERCE_POSTGRES_PASSWORD`. Grafana reads the
+  same password from its container environment.
+- **Keep the table small.** `rt_payment_minute` gets a row per 5-second window,
+  product and status. Delete old rows with `bash scripts/prune_rt_tables.sh [HOURS]`
+  (default: keep 24 hours), for example from cron.
+- **Amounts.** For purchases that carry `checkout_unit_price` (Oracle path),
+  `price` is already the order total; otherwise the amount is
+  `price x quantity` (quantity defaults to 1).
+- **Limits.** The card-testing pattern needs the declines and the approval to be
+  consecutive for the same user: a smaller successful payment in between breaks
+  the match. The newest window is only written once later data moves the
+  watermark, so a quiet stream leaves the last window pending. Old checkpoints are
+  kept after a job is cancelled and are not cleaned automatically.

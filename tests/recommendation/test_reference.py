@@ -59,7 +59,11 @@ class ReferenceTests(unittest.TestCase):
         immature = label_queries([query], [purchase], BASE + timedelta(hours=1))[0]
         self.assertTrue(immature["censored"])
         mature = label_queries([query], [purchase], BASE + timedelta(hours=25))[0]
-        self.assertEqual(mature["labels"], {1: 0, 2: 1})
+        self.assertEqual(mature["labels"], {1: 0, 2: 2})
+        cart_only = label_queries([query], [event("add", 60, 1, "cart"), purchase],
+                                  BASE + timedelta(hours=25))[0]
+        self.assertEqual(cart_only["labels"], {1: 1, 2: 2})
+        self.assertEqual(cart_only["future_positive_ids"], [2])
         score = ranking_metrics([1], {2}, 20)
         self.assertEqual(score["recall"], 0)
         self.assertEqual(score["ndcg"], 0)

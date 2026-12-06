@@ -5,9 +5,17 @@
   <dependencies>
     <dependency><groupId>org.apache.flink</groupId><artifactId>flink-streaming-java</artifactId><version>${flink.version}</version><scope>provided</scope></dependency>
     <dependency><groupId>org.apache.flink</groupId><artifactId>flink-clients</artifactId><version>${flink.version}</version><scope>provided</scope></dependency>
-    <dependency><groupId>org.apache.flink</groupId><artifactId>flink-connector-kafka</artifactId><version>3.3.0-1.20</version></dependency>
+    <!-- The cluster already has this shaded connector in /opt/flink/lib (used by the Flink SQL jobs).
+         Bundling a second, unshaded copy makes the job fail with NoSuchMethodError, so compile against
+         the shaded one and leave it out of the jar. Its Kafka classes live under
+         org.apache.flink.kafka.shaded.org.apache.kafka. -->
+    <dependency><groupId>org.apache.flink</groupId><artifactId>flink-sql-connector-kafka</artifactId><version>3.3.0-1.20</version><scope>provided</scope></dependency>
     <dependency><groupId>org.apache.flink</groupId><artifactId>flink-connector-base</artifactId><version>${flink.version}</version></dependency>
     <dependency><groupId>org.apache.flink</groupId><artifactId>flink-statebackend-rocksdb</artifactId><version>${flink.version}</version></dependency>
+    <!-- Pin all three Jackson modules: another dependency drags in jackson-core 2.15.2, which breaks
+         databind 2.17.2 at runtime (NoSuchMethodError BufferRecycler.releaseToPool). -->
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-core</artifactId><version>2.17.2</version></dependency>
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-annotations</artifactId><version>2.17.2</version></dependency>
     <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.17.2</version></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency>
   </dependencies>

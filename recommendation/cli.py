@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import DEFAULT_CONFIG, load_config
+from .config import DEFAULT_CONFIG, kafka_bootstrap, load_config, postgres_dsn
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,7 +30,11 @@ def paths():
 def writer_lock(root):
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".writer.lock").open("w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"another recommendation writer is running (lock {root / '.writer.lock'}); "
+                               "wait for it to finish and retry") from None
         try:
             yield
         finally:
@@ -49,7 +53,8 @@ def spark_session(name="recommendation-cli"):
 
 
 def ensure_pyspark():
-    """The project installs Spark outside the conda Python environment."""
+    """Make pyspark importable. The pip package in the virtualenv is used when
+    present; otherwise fall back to a standalone Spark in SPARK_HOME (/opt/spark)."""
     try:
         import pyspark  # noqa: F401
     except ModuleNotFoundError:
@@ -125,9 +130,9 @@ def run(args):
         from .scheduler import serve
         return serve(args.config, root, args.frontier_file, args.postgres_dsn,
                      args.interval_minutes, args.once, args.dry_run)
-    if args.command in ("replay", "finalize-labels", "train", "evaluate", "activate-model"):
+    if args.command in ("replay", "finalize-labels", "train", "evaluate", "calibrate", "activate-model"):
         from .dataset import (create_reference_dataset, finalize_reference_labels,
-                              train_dataset, evaluate_dataset)
+                              train_dataset, evaluate_dataset, calibrate_dataset)
         folder = root / "replay" / args.dataset_version
         model_root = Path(os.environ.get("RECO_MODEL_ROOT", ROOT / "models" / "recommendation"))
         if args.command == "replay":
@@ -144,6 +149,8 @@ def run(args):
                 return {"would_train": str(folder), "model_root": str(model_root)}
             with writer_lock(root):
                 return train_dataset(folder, model_root, config)
+        if args.command == "calibrate":
+            return calibrate_dataset(folder, model_root, args.model_version, config)
         if args.command == "evaluate":
             metrics = evaluate_dataset(folder, model_root, args.model_version, config)
             target = model_root / args.model_version / "evaluation.json"
@@ -181,7 +188,8 @@ def run(args):
             return {"would_materialize": str(bundle)}
         from .materialize import materialize
         return {"bundle_version": materialize(bundle, args.postgres_dsn,
-                                                  root / "indexes" / args.index_version if args.index_version else None)}
+                                                  root / "indexes" / args.index_version if args.index_version else None,
+                                                  price_prior=config["profile"]["price_prior_strength"])}
     if args.command == "build-index":
         bundle = bundle_at(root, args.as_of, args.bundle_version)
         if args.dry_run:
@@ -246,7 +254,7 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     for name in ("inspect", "backfill", "refresh", "build-index", "materialize",
-                 "replay", "finalize-labels", "train", "evaluate", "activate-model",
+                 "replay", "finalize-labels", "train", "evaluate", "calibrate", "activate-model",
                  "serve", "project-stream", "schedule"):
         command = sub.add_parser(name)
         command.add_argument("--config", default=str(DEFAULT_CONFIG))
@@ -259,7 +267,7 @@ def parser():
             command.add_argument("--dry-run", action="store_true")
         if name in ("build-index", "materialize"):
             command.add_argument("--bundle-version")
-        if name in ("replay", "finalize-labels", "train", "evaluate", "activate-model"):
+        if name in ("replay", "finalize-labels", "train", "evaluate", "calibrate", "activate-model"):
             command.add_argument("--dataset-version", required=True)
         if name == "replay":
             command.add_argument("--input-events", required=True,
@@ -267,20 +275,19 @@ def parser():
             command.add_argument("--from", dest="from_time", type=timestamp, required=True)
             command.add_argument("--to", dest="to_time", type=timestamp, required=True)
             command.add_argument("--observed-until", type=timestamp, required=True)
-        if name in ("evaluate", "activate-model"):
+        if name in ("evaluate", "calibrate", "activate-model"):
             command.add_argument("--model-version", required=True)
         if name in ("replay", "finalize-labels", "train", "activate-model"):
             command.add_argument("--dry-run", action="store_true")
         if name == "materialize":
             command.add_argument("--index-version")
         if name in ("materialize", "project-stream", "schedule", "activate-model", "refresh"):
-            command.add_argument("--postgres-dsn", default=os.environ.get("RECO_POSTGRES_DSN",
-                "postgresql://ecommerce:ecommerce_dev_password@localhost:5433/ecommerce"))
+            command.add_argument("--postgres-dsn", default=postgres_dsn())
         if name == "project-stream":
-            command.add_argument("--bootstrap", default=os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
+            command.add_argument("--bootstrap", default=kafka_bootstrap())
         if name == "serve":
             command.add_argument("--host", default="127.0.0.1")
-            command.add_argument("--port", type=int, default=8000)
+            command.add_argument("--port", type=int, default=int(os.environ.get("RECO_API_PORT", "8000")))
         if name == "schedule":
             command.add_argument("--frontier-file", default=str(ROOT / "recommendation-state" / "source-frontier.txt"))
             command.add_argument("--interval-minutes", type=int, default=60)
