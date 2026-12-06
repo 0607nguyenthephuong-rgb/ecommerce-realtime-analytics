@@ -14,6 +14,9 @@ state.savepoints.dir: file:///opt/flink/state/savepoints
 execution.checkpointing.interval: 10s
 execution.checkpointing.min-pause: 5s
 execution.checkpointing.timeout: 60s
+# Kept after a cancel so the job can be restored, which also means old
+# checkpoints pile up in the volume; delete them from /opt/flink/state/checkpoints
+# when they are no longer needed.
 execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
 
 restart-strategy.type: fixed-delay

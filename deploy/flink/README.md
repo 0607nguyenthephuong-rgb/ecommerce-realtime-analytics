@@ -89,3 +89,23 @@ docker exec ecommerce-postgres psql -U ecommerce -d ecommerce \
 | Windows never close | Idle partition blocks the watermark | `table.exec.source.idle-timeout=5s` is already set |
 | Grafana shows "No data" | Panel used 2019 `event_time` | use `window_start` (Kafka time) |
 | Network not found | Main stack is down | `docker compose up -d postgres kafka oracle` |
+
+## Operating notes
+
+- **Submitting twice is safe.** `scripts/flink_submit.sh` skips a job that is
+  already running (by pipeline name), so `mode.sh demo` can be repeated.
+- **Settings reach the SQL at submit time.** The SQL files hold the development
+  defaults; `scripts/render_flink_sql.py` fills in `ECOMMERCE_TOPIC`,
+  `ECOMMERCE_PAYMENTS_TOPIC` and `ECOMMERCE_POSTGRES_PASSWORD`. Grafana reads the
+  same password from its container environment.
+- **Keep the table small.** `rt_payment_minute` gets a row per 5-second window,
+  product and status. Delete old rows with `bash scripts/prune_rt_tables.sh [HOURS]`
+  (default: keep 24 hours), for example from cron.
+- **Amounts.** For purchases that carry `checkout_unit_price` (Oracle path),
+  `price` is already the order total; otherwise the amount is
+  `price x quantity` (quantity defaults to 1).
+- **Limits.** The card-testing pattern needs the declines and the approval to be
+  consecutive for the same user: a smaller successful payment in between breaks
+  the match. The newest window is only written once later data moves the
+  watermark, so a quiet stream leaves the last window pending. Old checkpoints are
+  kept after a job is cancelled and are not cleaned automatically.

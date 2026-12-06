@@ -11,7 +11,8 @@ datasources:
     isDefault: true
     editable: false
     secureJsonData:
-      password: ecommerce_dev_password
+      # Filled from the container environment (see docker-compose.flink.yml).
+      password: $ECOMMERCE_POSTGRES_PASSWORD
     jsonData:
       sslmode: disable
       postgresVersion: 1700

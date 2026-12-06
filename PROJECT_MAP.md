@@ -142,8 +142,8 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 
 | File | Làm gì | Sửa khi |
 |---|---|---|
-| [`deploy/flink/sql/rt_payment_metrics.sql`](deploy/flink/sql/rt_payment_metrics.sql) | Cửa sổ TUMBLE 5 giây, gộp purchase + declined → `rt_payment_minute` | đổi cửa sổ/chỉ số |
-| [`deploy/flink/sql/fraud_cep.sql`](deploy/flink/sql/fraud_cep.sql) | `MATCH_RECOGNIZE`: 3–5 declined rồi 1 succeeded ≥100 trong 2 phút | đổi luật gian lận |
+| [`deploy/flink/sql/rt_payment_metrics.sql`](deploy/flink/sql/rt_payment_metrics.sql) | Cửa sổ TUMBLE 5 giây, gộp purchase + declined → `rt_payment_minute` (số tiền: nếu có `checkout_unit_price` thì `price` đã là tổng đơn, không nhân thêm quantity) | đổi cửa sổ/chỉ số |
+| [`deploy/flink/sql/fraud_cep.sql`](deploy/flink/sql/fraud_cep.sql) | `MATCH_RECOGNIZE`: 3–5 declined liên tiếp rồi 1 succeeded ≥100 trong 2 phút; mẫu khai báo một lần trong view `card_testing`, hai sink dùng chung | đổi luật gian lận |
 | [`deploy/flink/conf/flink-conf.yaml`](deploy/flink/conf/flink-conf.yaml) | Bộ nhớ, slot, đường checkpoint của Flink | |
 | [`deploy/flink/docker-compose.flink.yml`](deploy/flink/docker-compose.flink.yml) | Dịch vụ Flink + Grafana + Kafdrop cho đường nhanh | |
 | [`deploy/flink/README.md`](deploy/flink/README.md) | Hướng dẫn Phase 1 (backfill/demo, kiểm tra, xử lý lỗi) | |
@@ -151,7 +151,10 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 | [`deploy/grafana/dashboards/rt_payments.json`](deploy/grafana/dashboards/rt_payments.json) | Bảng điều khiển Grafana "Realtime payments" | |
 | [`deploy/grafana/provisioning/dashboards/dashboards.yml`](deploy/grafana/provisioning/dashboards/dashboards.yml) | Cho Grafana tự nạp dashboard | |
 | [`deploy/grafana/provisioning/datasources/postgres.yml`](deploy/grafana/provisioning/datasources/postgres.yml) | Khai báo nguồn dữ liệu PostgreSQL cho Grafana | |
-| [`scripts/flink_submit.sh`](scripts/flink_submit.sh) | Nộp job metrics qua Flink SQL client | |
+| [`scripts/render_flink_sql.py`](scripts/render_flink_sql.py) | Điền `ECOMMERCE_TOPIC`, `ECOMMERCE_PAYMENTS_TOPIC`, `ECOMMERCE_POSTGRES_PASSWORD` vào file SQL lúc nộp | thêm tham số SQL |
+| [`scripts/prune_rt_tables.sh`](scripts/prune_rt_tables.sh) | Xóa dòng cũ của `rt_payment_minute` (mặc định giữ 24 giờ) | đổi chính sách giữ |
+| [`tests/test_flink_sql_render.py`](tests/test_flink_sql_render.py) | Kiểm tra việc điền tham số vào SQL | |
+| [`scripts/flink_submit.sh`](scripts/flink_submit.sh) | Nộp job qua Flink SQL client: bỏ qua job đang chạy, tạo topic còn thiếu, điền topic/mật khẩu từ biến môi trường | |
 | [`scripts/mode.sh`](scripts/mode.sh) | Chuyển chế độ `backfill`/`demo`/`status` (không chạy Spark và Flink cùng lúc trên 11 GB) | |
 
 # CHƯƠNG 9. Nhân viên Java: `flink-recommendation` (session và trending realtime)

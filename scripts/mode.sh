@@ -79,7 +79,7 @@ case "${1:-status}" in
             --batch-size "${ECOMMERCE_OUTBOX_BATCH_SIZE:-5000}" \
             > logs/oracle_outbox.log 2>&1 < /dev/null &
         echo
-        echo "Grafana   http://localhost:3000   (admin/admin)"
+        echo "Grafana   http://localhost:3000   (user admin, password GRAFANA_ADMIN_PASSWORD, default admin)"
         echo "Flink UI  http://localhost:8081"
         echo "Kafdrop   http://localhost:9000"
         echo

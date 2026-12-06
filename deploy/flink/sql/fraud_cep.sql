@@ -5,6 +5,10 @@
 -- timestamp, like the metrics job, and the two Kafka sources use their own
 -- consumer group so they do not share committed offsets with job 1.
 --
+-- Topic names and the PostgreSQL password below are the development defaults;
+-- scripts/flink_submit.sh fills in ECOMMERCE_TOPIC, ECOMMERCE_PAYMENTS_TOPIC
+-- and ECOMMERCE_POSTGRES_PASSWORD when they are set.
+--
 -- Dual sink: ecommerce.alerts (Kafka, for Kafdrop) and fraud_alerts (Postgres,
 -- upsert on (user_id, approved_at) so a checkpoint restart cannot duplicate rows).
 
@@ -22,6 +26,7 @@ CREATE TABLE purchases (
     product_id     BIGINT,
     user_id        BIGINT,
     price          STRING,
+    checkout_unit_price STRING,
     quantity       INT,
     payment_status STRING,
     ingestion_time DOUBLE,
@@ -60,7 +65,11 @@ CREATE TABLE declines (
 CREATE VIEW payments_unified AS
 SELECT kafka_ts, product_id, user_id, event_id,
        'SUCCEEDED' AS status,
-       CAST(price AS DECIMAL(20, 2)) * COALESCE(quantity, 1) AS amount
+       -- The Oracle path sends the order TOTAL in price (and the per-unit price
+       -- in checkout_unit_price); other sources send a unit price.
+       CASE WHEN checkout_unit_price IS NOT NULL
+            THEN CAST(price AS DECIMAL(20, 2))
+            ELSE CAST(price AS DECIMAL(20, 2)) * COALESCE(quantity, 1) END AS amount
 FROM purchases
 WHERE event_type = 'purchase'
 UNION ALL
@@ -104,17 +113,11 @@ CREATE TABLE fraud_alerts (
     'sink.buffer-flush.interval' = '1s'
 );
 
-EXECUTE STATEMENT SET
-BEGIN
-INSERT INTO alerts_kafka
-SELECT 'CARD_TESTING',
-       user_id,
-       CAST(first_decline AS STRING),
-       CAST(approved_at AS STRING),
-       declines,
-       avg_declined_amount,
-       approved_amount,
-       CAST(CURRENT_TIMESTAMP AS STRING)
+-- The pattern is defined once and both sinks read the same view, so the two
+-- outputs cannot drift apart. Consecutive rows are required: a successful
+-- payment below 100 between the declines breaks the match.
+CREATE VIEW card_testing AS
+SELECT *
 FROM payments_unified
 MATCH_RECOGNIZE (
     PARTITION BY user_id
@@ -133,6 +136,19 @@ MATCH_RECOGNIZE (
         A AS status = 'SUCCEEDED' AND amount >= 100
 );
 
+EXECUTE STATEMENT SET
+BEGIN
+INSERT INTO alerts_kafka
+SELECT 'CARD_TESTING',
+       user_id,
+       CAST(first_decline AS STRING),
+       CAST(approved_at AS STRING),
+       declines,
+       avg_declined_amount,
+       approved_amount,
+       CAST(CURRENT_TIMESTAMP AS STRING)
+FROM card_testing;
+
 INSERT INTO fraud_alerts
 SELECT user_id,
        CAST(approved_at AS TIMESTAMP(3)),
@@ -141,21 +157,5 @@ SELECT user_id,
        avg_declined_amount,
        approved_amount,
        CAST(CURRENT_TIMESTAMP AS TIMESTAMP(3))
-FROM payments_unified
-MATCH_RECOGNIZE (
-    PARTITION BY user_id
-    ORDER BY kafka_ts
-    MEASURES
-        FIRST(D.kafka_ts)  AS first_decline,
-        LAST(A.kafka_ts)   AS approved_at,
-        COUNT(D.event_id)  AS declines,
-        AVG(D.amount)      AS avg_declined_amount,
-        LAST(A.amount)     AS approved_amount
-    ONE ROW PER MATCH
-    AFTER MATCH SKIP PAST LAST ROW
-    PATTERN (D{3,5} A) WITHIN INTERVAL '2' MINUTE
-    DEFINE
-        D AS status = 'DECLINED',
-        A AS status = 'SUCCEEDED' AND amount >= 100
-);
+FROM card_testing;
 END;

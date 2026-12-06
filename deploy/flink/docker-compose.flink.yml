@@ -60,6 +60,8 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Read by provisioning/datasources/postgres.yml.
+      ECOMMERCE_POSTGRES_PASSWORD: ${ECOMMERCE_POSTGRES_PASSWORD:-ecommerce_dev_password}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rt_payments.json
     volumes:
@@ -69,7 +71,7 @@ services:
     networks: [ecommerce]
 
   kafdrop:
-    image: obsidiandynamics/kafdrop:latest
+    image: obsidiandynamics/kafdrop:4.2.0
     container_name: ecommerce-kafdrop
     ports:
       - "127.0.0.1:9000:9000"

@@ -5,6 +5,11 @@
 -- have to follow wall-clock time instead.
 --
 -- No early-fire is used: emission cadence is window (5 s) + watermark (2 s).
+-- The last window is only emitted once newer data moves the watermark on.
+--
+-- Topic names and the PostgreSQL password below are the development defaults;
+-- scripts/flink_submit.sh fills in ECOMMERCE_TOPIC, ECOMMERCE_PAYMENTS_TOPIC
+-- and ECOMMERCE_POSTGRES_PASSWORD when they are set.
 
 SET 'pipeline.name' = 'ecommerce-rt-payment-metrics';
 SET 'parallelism.default' = '1';
@@ -20,6 +25,7 @@ CREATE TABLE purchases (
     product_id     BIGINT,
     user_id        BIGINT,
     price          STRING,
+    checkout_unit_price STRING,
     quantity       INT,
     payment_status STRING,
     ingestion_time DOUBLE,
@@ -62,7 +68,11 @@ SELECT kafka_ts,
        user_id,
        event_id,
        'SUCCEEDED' AS status,
-       CAST(price AS DECIMAL(20, 2)) * COALESCE(quantity, 1) AS amount,
+       -- The Oracle path sends the order TOTAL in price (and the per-unit price
+       -- in checkout_unit_price); other sources send a unit price.
+       CASE WHEN checkout_unit_price IS NOT NULL
+            THEN CAST(price AS DECIMAL(20, 2))
+            ELSE CAST(price AS DECIMAL(20, 2)) * COALESCE(quantity, 1) END AS amount,
        COALESCE(TO_TIMESTAMP_LTZ(CAST(ingestion_time * 1000 AS BIGINT), 3),
                 kafka_ts) AS producer_ts
 FROM purchases
