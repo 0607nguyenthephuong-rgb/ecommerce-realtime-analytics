@@ -22,13 +22,14 @@ Có 3 cách đưa sự kiện vào: phát lại CSV vào Oracle, phát lại CSV
 | File | Làm gì | Sửa khi |
 |---|---|---|
 | [`examples/checkout_sample.csv`](examples/checkout_sample.csv) | CSV mẫu 3 dòng để thử wiring | đổi dữ liệu thử |
-| [`producer/producer.py`](producer/producer.py) | Đọc nhiều CSV theo thứ tự thời gian, tạo `event_id = sha256(file:dòng)`, ghi vào Oracle | đổi định dạng event/ID |
+| [`ingestion/csv_events.py`](ingestion/csv_events.py) | Phần đọc CSV dùng chung cho cả hai đường phát lại: trộn nhiều file theo thời gian, tạo `event_id = sha256(file:dòng)`, dựng event | đổi định dạng event/ID (sửa một chỗ, cả hai đường cùng đổi) |
+| [`producer/producer.py`](producer/producer.py) | Phát CSV vào Oracle; thêm kết quả thanh toán mô phỏng (`--decline-rate`) | đổi luật mô phỏng thanh toán |
 | [`scripts/run_producer.sh`](scripts/run_producer.sh) | Chạy `producer.py` (CSV → Oracle), loại tháng train | đổi tham số replay |
-| [`scripts/run_stream_after_training.sh`](scripts/run_stream_after_training.sh) | Bọc `run_producer.sh` và bật cờ loại tháng huấn luyện | |
+| [`scripts/run_stream_after_training.sh`](scripts/run_stream_after_training.sh) | Bọc `run_producer.sh`, ép luôn loại tháng huấn luyện kể cả khi biến môi trường đặt 0 | |
 | [`scripts/replay_csv_to_kafka.py`](scripts/replay_csv_to_kafka.py) | Phát CSV **thẳng vào Kafka** (bỏ Oracle), có `--speed` | đổi cách giả lập khách |
 | [`scripts/run_online_producer.sh`](scripts/run_online_producer.sh) | Bọc `replay_csv_to_kafka.py`, tự loại CSV tháng đầu | |
 | [`scripts/gen_demo_traffic.py`](scripts/gen_demo_traffic.py) | Sinh traffic demo qua Oracle outbox (`--decline-pct`, `--card-testing-every`) cho Flink/Grafana | đổi kịch bản demo |
-| [`scripts/prepare_training_month.py`](scripts/prepare_training_month.py) | Chọn CSV sớm nhất, lấy mẫu **nguyên session** (≤12.000 event), ghi JSONL + manifest | đổi cách lấy mẫu train |
+| [`scripts/prepare_training_month.py`](scripts/prepare_training_month.py) | Chọn CSV sớm nhất, lấy mẫu **nguyên session** (mặc định 12.000 event, trần 100.000), ghi JSONL + manifest | đổi cách lấy mẫu train |
 | [`scripts/prepare_first_month_training.sh`](scripts/prepare_first_month_training.sh) | Bọc `prepare_training_month.py` (`RECO_TRAINING_MAX_EVENTS`) | |
 
 # CHƯƠNG 3. Sổ cái và hộp thư đi: Oracle (đường legacy)
