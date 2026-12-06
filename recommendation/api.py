@@ -4,6 +4,7 @@ import os
 import logging
 import time
 import uuid
+from contextlib import asynccontextmanager, contextmanager
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -26,8 +27,24 @@ LOG = logging.getLogger(__name__)
 
 CONFIG = load_config(os.environ.get("RECO_CONFIG", DEFAULT_CONFIG))
 DSN = postgres_dsn()
-pool = ConnectionPool(DSN, min_size=0, max_size=4, open=False)
-app = FastAPI(title="Ecommerce Recommendation")
+# The sync endpoints run in a thread pool and /v1/events polls the database while
+# it waits, so a handful of connections is not enough under concurrent requests.
+pool = ConnectionPool(DSN, min_size=0, max_size=int(os.environ.get("RECO_DB_POOL_MAX", "10")), open=False)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    pool.open()
+    LOG.info("recommendation clock mode=%s (replay: 'now' is data_as_of; "
+             "live: 'now' is the wall clock; see configs/recommendation.yaml)",
+             CONFIG["clock"]["mode"])
+    try:
+        yield
+    finally:
+        pool.close()
+
+
+app = FastAPI(title="Ecommerce Recommendation", lifespan=lifespan)
 _loaded_model = None
 _loaded_version = None
 _kafka_producer = None
@@ -93,7 +110,8 @@ def publish_online_event(event: OnlineEvent):
     occurred_at = event.event_time or datetime.now(timezone.utc)
     if occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
         raise HTTPException(422, "event_time must include a timezone")
-    payload = event.model_dump(exclude={"recommendation_limit"})
+    # recommendation_limit stays in the payload: the Kafka worker reads it to size the result.
+    payload = event.model_dump()
     # Silver's source timestamp format is second precision. Keeping that
     # contract avoids rejecting a browser event whose default timestamp has
     # Python microseconds.
@@ -148,8 +166,22 @@ def _normalise(values):
     return {key: value / total for key, value in values.items()} if total else {}
 
 
-def update_longterm_profile(payload):
-    """Decay historical preferences, then add the just-observed behaviour."""
+@contextmanager
+def _pooled(connection=None):
+    """The caller's connection (already in a transaction), or one from the pool."""
+    if connection is not None:
+        yield connection
+    else:
+        with pool.connection() as own:
+            yield own
+
+
+def update_longterm_profile(payload, connection=None, completed_session=None):
+    """Decay historical preferences, then add the just-observed behaviour.
+
+    completed_session says whether this event closed a previous session. None
+    keeps the older behaviour of counting one per weighted event.
+    """
     occurred_at = datetime.fromisoformat(payload["event_time"])
     user_id, event_type = payload["user_id"], payload["event_type"]
     weight = {"view": 1.0, "cart": 3.0, "purchase": 6.0, "remove_from_cart": 0.0}[event_type]
@@ -158,7 +190,7 @@ def update_longterm_profile(payload):
     minimum = float(profile_config["minimum_decayed_evidence"])
     category = payload.get("category_id") or payload.get("category_code")
 
-    with pool.connection() as connection:
+    with _pooled(connection) as connection:
         with connection.transaction():
             row = connection.execute("SELECT payload FROM reco_user_profile WHERE user_id=%s FOR UPDATE", (user_id,)).fetchone()
             current = dict(row[0]) if row else {}
@@ -174,7 +206,7 @@ def update_longterm_profile(payload):
                 if category: category_mass[category] = category_mass.get(category, 0) + weight
                 if payload.get("brand"): brand_mass[payload["brand"]] = brand_mass.get(payload["brand"], 0) + weight
             first = current.get("first_activity", payload["event_time"])
-            sessions = int(current.get("completed_sessions", 0)) + int(bool(weight))
+            sessions = int(current.get("completed_sessions", 0)) + int(bool(weight) if completed_session is None else completed_session)
             purchases = int(current.get("purchase_count", 0)) + int(event_type == "purchase")
             current.update({
                 "eligible": evidence >= minimum,
@@ -186,7 +218,9 @@ def update_longterm_profile(payload):
                 "category_affinity": _normalise(category_mass),
                 "category_shrunk": _normalise(category_mass), "brand_affinity": _normalise(brand_mass),
                 "purchase_count": purchases, "repeat_ratio": current.get("repeat_ratio", 0),
-                "first_activity": first, "last_activity": payload["event_time"],
+                "first_activity": first,
+                # An event that arrives late must not move the last activity backwards.
+                "last_activity": max(last, occurred_at).isoformat(),
                 "price": current.get("price", {}), "repeat": current.get("repeat", {}),
             })
             valid_until = occurred_at + timedelta(days=int(profile_config["history_days"]))
@@ -247,13 +281,35 @@ def prune_online_events(retention_days=None):
     return {"recommendations_deleted": results, "events_deleted": events}
 
 
-def update_online_session(payload):
-    """Apply an event synchronously, independent of the optional Flink job."""
+def update_online_session(payload, connection=None):
+    """Apply an event to the session synchronously; False when it was already seen."""
+    return _apply_session(payload, connection) is not None
+
+
+def apply_online_event(payload):
+    """Ledger, session and long-term profile in ONE transaction.
+
+    A redelivered or retried event_id is recognised by the ledger and changes
+    nothing, so neither the session nor the profile is counted twice. Returns
+    False for such a duplicate.
+    """
+    with pool.connection() as connection:
+        with connection.transaction():
+            applied = _apply_session(payload, connection)
+            if applied is None:
+                return False
+            update_longterm_profile(payload, connection,
+                                    completed_session=int(applied["closed_previous_session"]))
+            return True
+
+
+def _apply_session(payload, connection=None):
+    """Session update; None for a duplicate, otherwise details for the profile."""
     occurred_at = datetime.fromisoformat(payload["event_time"])
     weights = {"view": 1.0, "cart": 3.0, "purchase": 6.0, "remove_from_cart": 0.0}
     event_type, product_id, user_id = payload["event_type"], payload["product_id"], payload["user_id"]
 
-    with pool.connection() as connection:
+    with _pooled(connection) as connection:
         with connection.transaction():
             cursor = connection.cursor()
             cursor.execute("""INSERT INTO reco_online_event(event_id,user_id,event_time,payload)
@@ -261,7 +317,7 @@ def update_online_session(payload):
                 (payload["event_id"], user_id, occurred_at, Jsonb(payload)))
             inserted = cursor.fetchone() is not None
             if not inserted:
-                return False
+                return None
             cursor.execute("SELECT stream_epoch FROM reco_control WHERE singleton=true FOR SHARE")
             row = cursor.fetchone()
             if row is None:
@@ -317,7 +373,8 @@ def update_online_session(payload):
                     last_event_time=excluded.last_event_time,payload=excluded.payload,
                     source_offsets=excluded.source_offsets,published_at=now()""",
                 (user_id, session_key, epoch, revision, occurred_at, Jsonb(session), Jsonb({"source": "api"})))
-    return True
+    return {"new_session": new_session,
+            "closed_previous_session": bool(new_session and existing is not None)}
 
 
 def store_online_recommendation(event_id, user_id, recommendation):
@@ -351,19 +408,6 @@ def model_for(version):
     return _loaded_model
 
 
-@app.on_event("startup")
-def startup():
-    pool.open()
-    LOG.info("recommendation clock mode=%s (replay: 'now' is data_as_of; "
-             "live: 'now' is the wall clock; see configs/recommendation.yaml)",
-             CONFIG["clock"]["mode"])
-
-
-@app.on_event("shutdown")
-def shutdown():
-    pool.close()
-
-
 @app.get("/health/live")
 def live():
     return {"status": "ok"}
@@ -373,10 +417,13 @@ def live():
 def ready():
     try:
         with pool.connection() as connection:
-            row = connection.execute("SELECT active_bundle FROM reco_control WHERE singleton=true").fetchone()
+            row = connection.execute(
+                "SELECT active_bundle, active_index, active_model FROM reco_control WHERE singleton=true").fetchone()
             if row is None or row[0] is None:
                 raise HTTPException(503, "recommendation bundle unavailable")
-        return {"status": "ready"}
+        # Ready needs a bundle; the index and model are optional (the ranker falls
+        # back to retrieval scores), so they are reported rather than required.
+        return {"status": "ready", "neighbor_index": row[1] is not None, "model": row[2] is not None}
     except HTTPException:
         raise
     except Exception as exc:

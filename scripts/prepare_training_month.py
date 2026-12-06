@@ -75,7 +75,10 @@ def canonical(row, when, source_name, line_number):
         "event_type": row["event_type"],
         "user_id": int(row["user_id"]),
         "product_id": int(row["product_id"]),
-        "category_key": row.get("category_code") or row.get("category_id") or None,
+        # category_id first, like the online API, the Spark bundle and the Flink job: the
+        # candidate tables and profile affinities are keyed by it, so the training
+        # data has to use the same key or category features are always zero online.
+        "category_key": row.get("category_id") or row.get("category_code") or None,
         "brand_key": row.get("brand") or None,
         "observed_unit_price": price if price not in (None, "") else None,
         "quantity": int(row["quantity"]) if row.get("quantity") not in (None, "") else None,

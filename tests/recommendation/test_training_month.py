@@ -31,7 +31,7 @@ def test_earliest_month_becomes_canonical_offline_training_data(tmp_path):
     manifest = training_month.create_dataset(selected, output, 100)
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert len(rows) == 3
-    assert rows[0]["category_key"] == "first"
+    assert rows[0]["category_key"] == "1"  # category_id wins over category_code ("first")
     assert rows[1]["observed_unit_price"] == "2.00"
     assert manifest["replay_to"] < manifest["observed_until"]
 

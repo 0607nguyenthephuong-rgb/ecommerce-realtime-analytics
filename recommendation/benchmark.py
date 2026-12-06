@@ -67,6 +67,8 @@ def main():
         from pathlib import Path
         Path(args.output).write_text(payload)
     print(payload)
+    if any(not code.startswith("2") for code in result["status_counts"]):
+        raise SystemExit(1)  # a latency number over failed requests means nothing
 
 
 if __name__ == "__main__":

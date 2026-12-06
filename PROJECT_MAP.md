@@ -124,15 +124,17 @@ Có hai cách: nhanh (không Spark) và đầy đủ (Spark).
 
 | File | Làm gì | Sửa khi |
 |---|---|---|
-| [`recommendation/api.py`](recommendation/api.py) | FastAPI: nhận sự kiện (`POST /v1/events`), cập nhật session/profile, **sinh gợi ý**, các endpoint đọc/health | đổi API, logic session/profile online |
-| [`recommendation/online_consumer.py`](recommendation/online_consumer.py) | Worker Kafka: xử lý từng event rồi mới commit offset, dọn profile mỗi 100 event | đổi thứ tự xử lý |
+| [`recommendation/api.py`](recommendation/api.py) | FastAPI: nhận sự kiện (`POST /v1/events`, tôn trọng `recommendation_limit`), `apply_online_event` ghi sổ chống trùng + session + profile trong **một transaction** (gửi lại cùng event_id không đếm đôi), **sinh gợi ý**, endpoint đọc/health | đổi API, logic session/profile online |
+| [`recommendation/online_consumer.py`](recommendation/online_consumer.py) | Worker Kafka: bỏ qua tin hỏng (ghi log), thử lại lỗi tạm thời, commit offset theo lô (50 event hoặc khi rảnh), dọn profile mỗi 100 event | đổi thứ tự xử lý, cỡ lô |
 | [`recommendation/stores/postgres.py`](recommendation/stores/postgres.py) | Kho PostgreSQL cho retrieval/feature (5 nguồn ứng viên) | đổi truy vấn lấy ứng viên |
-| [`scripts/run_simple_recommendation.sh`](scripts/run_simple_recommendation.sh) | Bật/tắt worker + API (simple mode) | |
+| [`scripts/run_simple_recommendation.sh`](scripts/run_simple_recommendation.sh) | Bật/tắt worker + API (simple mode); tự khởi động lại phần đang thiếu, chờ API trả lời mới báo thành công | |
 | [`scripts/run_recommendation.sh`](scripts/run_recommendation.sh) | Chế độ nâng cao: `build`, `setup`, `start-online`, `status`, `stop-online` | |
 | [`recommendation/benchmark.py`](recommendation/benchmark.py) | Đo độ trễ API (p50/p95…) | |
 | [`scripts/benchmark_recommendation.sh`](scripts/benchmark_recommendation.sh) | Bọc benchmark, ghi `logs/reco_benchmark.json` | |
 | [`scripts/smoke_recommendation.sh`](scripts/smoke_recommendation.sh) | Thử nhanh trên cụm PostgreSQL tạm, không đụng dữ liệu thật | |
-| [`tests/recommendation/test_online_events.py`](tests/recommendation/test_online_events.py) | Kiểm tra API/validation với Kafka giả | |
+| [`tests/recommendation/test_online_events.py`](tests/recommendation/test_online_events.py) | Kiểm tra API/validation với Kafka giả (giá âm, chuỗi trống, `recommendation_limit`) | |
+| [`tests/recommendation/test_online_consumer.py`](tests/recommendation/test_online_consumer.py) | Worker: tin hỏng bị bỏ qua, thử lại, cỡ kết quả | |
+| [`tests/recommendation/test_online_apply.py`](tests/recommendation/test_online_apply.py) | Gửi lại event không đếm đôi, đếm đúng số session; cần `RECO_TEST_POSTGRES_DSN` | |
 | [`tests/recommendation/test_online_retention.py`](tests/recommendation/test_online_retention.py) | Kiểm tra việc dọn dữ liệu cũ của sổ chống trùng; chạy khi có `RECO_TEST_POSTGRES_DSN` (Postgres dùng-một-lần) | đổi chính sách giữ dữ liệu |
 | [`tests/recommendation/smoke_e2e.py`](tests/recommendation/smoke_e2e.py) | Thử khép kín: bundle → index → PG → API → nạp lại model | |
 
