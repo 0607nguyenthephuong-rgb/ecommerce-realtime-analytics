@@ -12,8 +12,16 @@ from ..covisitation import neighbors, pair_daily
 from ..time_utils import calendar_window_start
 
 
+def build_neighbor_index(sessions, cutoff, config):
+    """Item neighbours from sessions finished before `cutoff` (what the serving index holds)."""
+    settings = config["covisitation"]
+    return neighbors(pair_daily(sessions, settings["context_items"], settings["half_life_days"]),
+                     cutoff, settings["history_days"], settings["half_life_days"],
+                     settings["min_pair_sessions"], settings["neighbor_top_k"])
+
+
 class ReplayStore:
-    def __init__(self, events=(), sessions=(), cutoff=None, config=None):
+    def __init__(self, events=(), sessions=(), cutoff=None, config=None, neighbor_index=None):
         self.events = [e for e in events if e.event_time < cutoff]
         self.sessions = [s for s in sessions if s.last_time < cutoff]
         self.cutoff = cutoff
@@ -38,9 +46,10 @@ class ReplayStore:
                 self.weekly[event.product_id] += weight
             if event.event_time >= trend_start:
                 self.trend[event.product_id] += weight
-        self.neighbor_index = neighbors(pair_daily(self.sessions, config["covisitation"]["context_items"], config["covisitation"]["half_life_days"]),
-                                        cutoff, config["covisitation"]["history_days"], config["covisitation"]["half_life_days"],
-                                        config["covisitation"]["min_pair_sessions"], config["covisitation"]["neighbor_top_k"])
+        # A prebuilt index lets a replay share one index across the queries of a day,
+        # the way serving reuses the index published with the last bundle.
+        self.neighbor_index = neighbor_index if neighbor_index is not None else \
+            build_neighbor_index(self.sessions, cutoff, config)
 
     def active_products(self, context, candidate_ids=None):
         start = calendar_window_start(self.cutoff, self.config["product"]["catalog_active_lookback_days"])

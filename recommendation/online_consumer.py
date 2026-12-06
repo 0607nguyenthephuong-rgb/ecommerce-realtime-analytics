@@ -107,7 +107,7 @@ def serve(bootstrap=None, topic=None, group="ecommerce-simple-recommendation"):
             if payload is None:
                 continue
             if processed % 100 == 0:
-                api.prune_longterm_profiles(datetime.fromisoformat(payload["event_time"]))
+                api.prune_longterm_profiles(api.prune_reference_time(datetime.fromisoformat(payload["event_time"])))
             if processed % 1000 == 0:
                 # Housekeeping must never stop event processing.
                 try:

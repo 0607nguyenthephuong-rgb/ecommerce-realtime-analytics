@@ -15,7 +15,9 @@ from pydantic import BaseModel, Field, field_validator
 from psycopg_pool import ConnectionPool
 from psycopg.types.json import Jsonb
 
+from . import calibration
 from .config import DEFAULT_CONFIG, kafka_bootstrap, load_config, postgres_dsn
+from .feature_schema import FEATURES
 from .features import build_features
 from .retrieval import generate_candidates
 from .stores.postgres import PostgresStore
@@ -405,7 +407,56 @@ def model_for(version):
         except (FileNotFoundError, ValueError, ImportError):
             return None
         _loaded_model, _loaded_version = candidate, version
+        global _loaded_calibration
+        _loaded_calibration = calibration.load(root, version)
     return _loaded_model
+
+
+_loaded_calibration = None
+
+
+def explain_items(model, candidates, features, wanted, top=6):
+    """Per-item feature contributions (LightGBM SHAP values) for the items to be shown.
+
+    A contribution is how far a feature moved this item's score away from the
+    model's average score; positive pushes it up the list.
+    """
+    import numpy as np
+
+    matrix = np.asarray(features, dtype=np.float32)
+    contributions = model.predict(matrix, pred_contrib=True)
+    result = {}
+    for position, candidate in enumerate(candidates):
+        if candidate.product_id not in wanted:
+            continue
+        row = contributions[position]
+        ranked = sorted(range(len(FEATURES)), key=lambda index: -abs(row[index]))[:top]
+        result[candidate.product_id] = {
+            "base": round(float(row[-1]), 4),
+            "features": [{"feature": FEATURES[index], "value": round(float(matrix[position][index]), 4),
+                          "contribution": round(float(row[index]), 4)} for index in ranked]}
+    return result
+
+
+def prune_reference_time(event_time):
+    """Time against which profiles are judged expired when pruning.
+
+    In replay mode the data clock is data_as_of; an event stamped with the wall
+    clock must not make every historical profile look expired.
+    """
+    if CONFIG["clock"]["mode"] != "replay":
+        return event_time
+    with pool.connection() as connection:
+        row = connection.execute("SELECT data_as_of FROM reco_control WHERE singleton=true").fetchone()
+    return min(event_time, row[0]) if row and row[0] else event_time
+
+
+def default_min_probability():
+    """Minimum probability applied when a request does not give one (0 = off)."""
+    try:
+        return max(0.0, min(float(os.environ.get("RECO_MIN_PROBABILITY", "0") or 0), 1.0))
+    except ValueError:
+        return 0.0
 
 
 @app.get("/health/live")
@@ -469,8 +520,16 @@ def event_recommendations(event_id: str):
 
 
 @app.get("/v1/recommendations")
-def recommendations(user_id: int = Query(gt=0), limit: int = Query(default=20, ge=1, le=200)):
+def recommendations(user_id: int = Query(gt=0), limit: int = Query(default=20, ge=1, le=200),
+                    min_probability: float | None = Query(default=None, ge=0, le=1),
+                    explain: bool = Query(default=False)):
+    """Ranked items. With a calibrated model each item carries `probability`
+    (chance it is carted or bought within 24 h); `min_probability` (or the
+    RECO_MIN_PROBABILITY default) drops items below it, so the list can be shorter or empty."""
     started = time.monotonic()
+    if not isinstance(min_probability, (int, float)):  # called directly, not through HTTP
+        min_probability = default_min_probability()
+    explain = explain is True
     if limit > CONFIG["candidates"]["limit"]:
         raise HTTPException(422, "limit exceeds configured candidate cap")
     with pool.connection() as connection:
@@ -504,15 +563,43 @@ def recommendations(user_id: int = Query(gt=0), limit: int = Query(default=20, g
                 scored = sorted(zip(candidates, scores), key=lambda pair: (-pair[1], pair[0].product_id))
             else:
                 scored = [(candidate, candidate.score) for candidate in candidates]
-            items = [{"product_id": candidate.product_id, "score": float(score),
-                      "sources": sorted(candidate.sources)} for candidate, score in scored[:limit]]
+            contributions = {}
+            if explain and model is not None and features:
+                contributions = explain_items(model, candidates, features, {c.product_id for c, _ in scored[:limit]})
+            probabilities = None
+            if model is not None and features and _loaded_calibration:
+                probabilities = calibration.apply_platt([score for _, score in scored], *_loaded_calibration)
+            items, dropped = [], 0
+            for position, (candidate, score) in enumerate(scored):
+                item = {"product_id": candidate.product_id, "score": float(score),
+                        "sources": sorted(candidate.sources)}
+                if candidate.product_id in contributions:
+                    item["explanation"] = contributions[candidate.product_id]
+                if probabilities is not None:
+                    item["probability"] = round(float(probabilities[position]), 6)
+                    if item["probability"] < min_probability:
+                        dropped += 1
+                        continue
+                if len(items) < limit:
+                    items.append(item)
     reason = "profile_expired" if profile_expired else ("new_or_ineligible_user" if not profile else None)
     if reason is None and session_stale:
         reason = "session_stale"
+    if reason is None and dropped and not items:
+        reason = "below_min_probability"
     LOG.info("recommendation request user=%s latency_ms=%.1f candidates=%s returned=%s profile=%s model=%s",
              user_id, (time.monotonic()-started)*1000, len(candidates), len(items), bool(profile), model_version)
     return {"request_id": str(uuid.uuid4()), "user_id": user_id,
             "data_as_of": cutoff, "model_version": model_version if model is not None else None,
             "feature_bundle_version": bundle, "neighbor_index_version": index,
+            "min_probability": min_probability if probabilities is not None else None,
+            "filtered_out": dropped, "candidate_count": len(candidates),
+            "source_counts": {name: sum(1 for c in candidates if name in c.sources)
+                              for name in sorted({n for c in candidates for n in c.sources})},
             "profile_used": bool(profile), "fallback_reason": reason or ("model_unavailable" if model is None else None),
             "items": items}
+
+
+from .demo_routes import router as demo_router  # noqa: E402  (needs the objects above)
+
+app.include_router(demo_router)

@@ -130,9 +130,9 @@ def run(args):
         from .scheduler import serve
         return serve(args.config, root, args.frontier_file, args.postgres_dsn,
                      args.interval_minutes, args.once, args.dry_run)
-    if args.command in ("replay", "finalize-labels", "train", "evaluate", "activate-model"):
+    if args.command in ("replay", "finalize-labels", "train", "evaluate", "calibrate", "activate-model"):
         from .dataset import (create_reference_dataset, finalize_reference_labels,
-                              train_dataset, evaluate_dataset)
+                              train_dataset, evaluate_dataset, calibrate_dataset)
         folder = root / "replay" / args.dataset_version
         model_root = Path(os.environ.get("RECO_MODEL_ROOT", ROOT / "models" / "recommendation"))
         if args.command == "replay":
@@ -149,6 +149,8 @@ def run(args):
                 return {"would_train": str(folder), "model_root": str(model_root)}
             with writer_lock(root):
                 return train_dataset(folder, model_root, config)
+        if args.command == "calibrate":
+            return calibrate_dataset(folder, model_root, args.model_version, config)
         if args.command == "evaluate":
             metrics = evaluate_dataset(folder, model_root, args.model_version, config)
             target = model_root / args.model_version / "evaluation.json"
@@ -252,7 +254,7 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     for name in ("inspect", "backfill", "refresh", "build-index", "materialize",
-                 "replay", "finalize-labels", "train", "evaluate", "activate-model",
+                 "replay", "finalize-labels", "train", "evaluate", "calibrate", "activate-model",
                  "serve", "project-stream", "schedule"):
         command = sub.add_parser(name)
         command.add_argument("--config", default=str(DEFAULT_CONFIG))
@@ -265,7 +267,7 @@ def parser():
             command.add_argument("--dry-run", action="store_true")
         if name in ("build-index", "materialize"):
             command.add_argument("--bundle-version")
-        if name in ("replay", "finalize-labels", "train", "evaluate", "activate-model"):
+        if name in ("replay", "finalize-labels", "train", "evaluate", "calibrate", "activate-model"):
             command.add_argument("--dataset-version", required=True)
         if name == "replay":
             command.add_argument("--input-events", required=True,
@@ -273,7 +275,7 @@ def parser():
             command.add_argument("--from", dest="from_time", type=timestamp, required=True)
             command.add_argument("--to", dest="to_time", type=timestamp, required=True)
             command.add_argument("--observed-until", type=timestamp, required=True)
-        if name in ("evaluate", "activate-model"):
+        if name in ("evaluate", "calibrate", "activate-model"):
             command.add_argument("--model-version", required=True)
         if name in ("replay", "finalize-labels", "train", "activate-model"):
             command.add_argument("--dry-run", action="store_true")

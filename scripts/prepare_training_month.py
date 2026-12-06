@@ -2,14 +2,17 @@
 """Create a bounded canonical event JSONL from one offline CSV month.
 
 The first source month is deliberately kept outside Oracle/Kafka. Sampling is
-by source user-session, so a selected session remains intact rather than being
-split into unrelated events. The replay trainer is intentionally bounded to
-100,000 events on a local machine.
+by user: a selected user keeps every event of the month, so sessions stay intact
+and the user has a real history (a long-term profile needs several sessions
+over several days; sampling single sessions would leave nobody eligible). The
+replay trainer is intentionally bounded to 100,000 events on a local machine.
 """
 import argparse
 import csv
 import hashlib
 import json
+import sys
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -38,25 +41,18 @@ def source_file(data_dir, selected):
     return min(files, key=lambda path: (first_record(path), path.name))
 
 
-def session_key(row, when):
-    source_session = (row.get("user_session") or "").strip()
-    if source_session:
-        return f"session:{row['user_id']}:{source_session}"
-    return f"fallback:{row['user_id']}:{when.date().isoformat()}"
-
-
-def keep_session(key, total_rows, max_events):
-    if total_rows <= max_events:
-        return True
-    # Use 95% of the hard cap to accommodate deterministic session-size skew.
-    numerator = min(950_000, max(1, int(max_events * 950_000 / total_rows)))
-    bucket = int(hashlib.sha256(key.encode()).hexdigest()[:12], 16) % 1_000_000
-    return bucket < numerator
+def user_bucket(user_id):
+    """Stable 0..999999 bucket of a user; the same users are picked on every run."""
+    return zlib.crc32(f"user:{user_id}".encode()) % 1_000_000
 
 
 def count_rows(path):
-    with path.open("r", encoding="utf-8-sig", newline="") as source:
-        return sum(1 for _ in csv.DictReader(source))
+    """Row count from newline bytes: a fast scan, far cheaper than parsing every row."""
+    newlines = 0
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
+            newlines += chunk.count(b"\n")
+    return max(newlines - 1, 0)
 
 
 def file_sha256(path):
@@ -87,16 +83,38 @@ def canonical(row, when, source_name, line_number):
     }
 
 
-def create_dataset(input_path, output_path, max_events):
+def create_dataset(input_path, output_path, max_events, progress=True):
     total = count_rows(input_path)
+    # Slightly over-select, then drop the highest-bucket users until the cap holds.
+    numerator = 1_000_000 if total <= max_events else min(
+        1_000_000, max(1, int(max_events * 1_000_000 / total * 1.1)))
     selected = []
+    buckets = []
     with input_path.open("r", encoding="utf-8-sig", newline="") as source:
-        for line_number, row in enumerate(csv.DictReader(source), start=2):
-            when = event_time(row["event_time"])
-            if keep_session(session_key(row, when), total, max_events):
-                selected.append(canonical(row, when, input_path.name, line_number))
+        reader = csv.reader(source)
+        header = next(reader)
+        user_index = header.index("user_id")
+        for line_number, values in enumerate(reader, start=2):
+            if progress and line_number % 5_000_000 == 0:
+                print(f"  scanned {line_number:,} of ~{total:,} rows, kept {len(selected):,}",
+                      file=sys.stderr, flush=True)
+            bucket = user_bucket(values[user_index].strip())
+            if bucket < numerator:
+                row = dict(zip(header, values))
+                selected.append(canonical(row, event_time(row["event_time"]), input_path.name, line_number))
+                buckets.append(bucket)
     if len(selected) > max_events:
-        raise RuntimeError(f"session sample has {len(selected):,} events above cap {max_events:,}; lower --max-events")
+        per_user = {}
+        for row, bucket in zip(selected, buckets):
+            key = (bucket, row["user_id"])
+            per_user[key] = per_user.get(key, 0) + 1
+        keep, running = set(), 0
+        for key in sorted(per_user):
+            if running + per_user[key] > max_events:
+                break
+            running += per_user[key]
+            keep.add(key)
+        selected = [row for row, bucket in zip(selected, buckets) if (bucket, row["user_id"]) in keep]
     if not selected:
         raise RuntimeError("session sample is empty")
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,6 +131,7 @@ def create_dataset(input_path, output_path, max_events):
     manifest = {
         "source_csv": str(input_path), "rows_in_source": total,
         "events_selected": len(selected), "max_events": max_events,
+        "users_selected": len({row["user_id"] for row in selected}), "sampling": "by_user",
         "input_sha256": file_sha256(input_path),
         "event_start": start.isoformat(), "observed_until": observed_until.isoformat(),
         "replay_from": start.isoformat(), "replay_to": replay_to.isoformat(),

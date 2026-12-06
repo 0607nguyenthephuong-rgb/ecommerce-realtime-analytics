@@ -87,4 +87,4 @@ training:
 resources:
   reference_query_cap: 5000
   spark_shuffle_partitions: 8
-  training_process_budget_mb: 3072
+  training_process_budget_mb: 6144

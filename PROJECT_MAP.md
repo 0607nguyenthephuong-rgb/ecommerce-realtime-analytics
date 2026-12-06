@@ -87,17 +87,24 @@ Tua lại tháng cũ, tại mỗi thời điểm chỉ dùng thông tin trước
 | [`recommendation/stores/__init__.py`](recommendation/stores/__init__.py) | Đánh dấu package | không cần |
 | [`recommendation/stores/base.py`](recommendation/stores/base.py) | Giao diện `CandidateStore` mà retrieval/features cần | |
 | [`recommendation/stores/replay.py`](recommendation/stores/replay.py) | Kho trong bộ nhớ cho replay, chỉ thấy event trước cutoff; tính cả bộ đếm sản phẩm (views/carts/purchases 1-7-30 ngày, tuổi) y như bundle Spark | |
-| [`recommendation/replay.py`](recommendation/replay.py) | Tái dựng query + ứng viên + feature theo từng thời điểm | |
+| [`recommendation/replay.py`](recommendation/replay.py) | Tái dựng query + ứng viên + feature theo từng thời điểm; tìm trước mọi query khả dĩ rồi lấy mẫu ổn định tối đa 5.000 (`RECO_REPLAY_QUERIES` đổi số này), in tiến trình, trả kết quả từng query một; chỉ mục láng giềng dựng một lần mỗi ngày | |
 | [`recommendation/labels.py`](recommendation/labels.py) | Gán nhãn theo bậc trong 24h (mua = 2, chỉ thêm giỏ = 1, không = 0), đánh dấu censored, chia train/val/test theo thời gian | đổi horizon/cách chia |
 | [`recommendation/dataset.py`](recommendation/dataset.py) | Tạo và chốt nhãn bộ dữ liệu tham chiếu (cap 100.000 event) | |
 | [`recommendation/train.py`](recommendation/train.py) | Huấn luyện LambdaRank, in bảng tiến trình theo từng epoch (stderr), lưu model + manifest + `training_log.json` + SHA-256, tải model có kiểm checksum | đổi hyper-parameter, kiểm tra model |
 | [`recommendation/evaluate.py`](recommendation/evaluate.py) | Tính Recall@k, NDCG@k, độ phủ của bước lấy ứng viên | thêm chỉ số đánh giá |
+| [`recommendation/demo_routes.py`](recommendation/demo_routes.py) | 3 endpoint phụ cho UI: người dùng mẫu, trạng thái người dùng, thông tin sản phẩm | đổi dữ liệu UI cần |
+| [`ui/app.py`](ui/app.py), [`ui/realtime.py`](ui/realtime.py), [`ui/system.py`](ui/system.py), [`ui/control.py`](ui/control.py) | Ứng dụng demo cổng 8088: truy vấn realtime, trạng thái thành phần, báo cáo mô hình, thống kê lakehouse, nút tạo giao dịch và proxy sang API gợi ý | thêm trang hoặc chỉ số demo |
+| [`ui/static/`](ui/static) | Giao diện (HTML/CSS/JS thuần): sơ đồ kiến trúc, luồng realtime, gợi ý có giải thích, kết quả mô hình, dữ liệu, vận hành | đổi giao diện |
+| [`recommendation/calibration.py`](recommendation/calibration.py) | Đổi điểm xếp hạng thành xác suất (Platt), bảng độ tin cậy và bảng ngưỡng; API dùng để lọc `min_probability` | đổi cách hiệu chuẩn, thêm ngưỡng thử |
+| [`scripts/load_sample_to_silver.py`](scripts/load_sample_to_silver.py) | Ghi mẫu huấn luyện offline vào bảng Silver cục bộ để chạy backfill/materialize không cần Kafka và Spark streaming; không ghi đè Silver có sẵn | đổi nguồn dữ liệu mẫu |
 | [`scripts/train_recommendation_model.py`](scripts/train_recommendation_model.py) | Chạy chuỗi dataset → train → đánh giá → (kích hoạt) | |
 | [`scripts/train_first_month_model.sh`](scripts/train_first_month_model.sh) | Train từ JSONL tháng đầu; `RECO_ACTIVATE_MODEL=1` để kích hoạt | |
 | [`scripts/retrain_recommendation_month.sh`](scripts/retrain_recommendation_month.sh) | Train lại từ một CSV tháng bất kỳ | |
 | [`tests/recommendation/test_reference.py`](tests/recommendation/test_reference.py) | Kiểm tra replay, sessionization, rò rỉ tương lai | |
 | [`tests/recommendation/test_training_month.py`](tests/recommendation/test_training_month.py) | Kiểm tra `prepare_training_month.py` | |
 | [`tests/recommendation/test_candidate_parity.py`](tests/recommendation/test_candidate_parity.py) | 4 test: replay và Postgres chấm ứng viên giống nhau | |
+| [`tests/recommendation/test_replay_sampling.py`](tests/recommendation/test_replay_sampling.py) | 4 test: lấy mẫu thay vì lỗi khi vượt giới hạn, cửa sổ thời gian, sinh từng query, ghi dataset nguyên tử | |
+| [`tests/recommendation/test_evaluate_groups.py`](tests/recommendation/test_evaluate_groups.py) | 1 test: báo cáo đánh giá có baseline, độ phủ và tách nhóm user đủ/chưa đủ điều kiện | |
 | [`tests/recommendation/test_training_log.py`](tests/recommendation/test_training_log.py) | 2 test: bảng tiến trình, `training_log.json`, label_gain phải đủ bậc | |
 | [`tests/recommendation/test_price_shrinkage.py`](tests/recommendation/test_price_shrinkage.py) | 4 test co giãn giá về quần thể | |
 | [`tests/recommendation/test_config_sync.py`](tests/recommendation/test_config_sync.py) | Báo lỗi nếu gap/lateness/chu kỳ snapshot trong `SessionOperator.java` lệch với `configs/recommendation.yaml` | đổi tham số session ở Python hoặc Flink |

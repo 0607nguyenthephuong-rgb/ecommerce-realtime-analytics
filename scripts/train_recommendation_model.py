@@ -60,9 +60,10 @@ def main():
     model = run_cli("train", *common)
     version = model["model_version"]
     metrics = run_cli("evaluate", *common, "--model-version", version)
+    calibration = run_cli("calibrate", *common, "--model-version", version)
     ndcg = metrics.get("ndcg@20")
     summary = {"dataset": args.dataset_version, "replay": replay,
-               "labeled": labeled, "model": model, "metrics": metrics,
+               "labeled": labeled, "model": model, "metrics": metrics, "calibration": calibration,
                "activated": False}
     if args.activate:
         if ndcg is None or ndcg < args.min_ndcg_at_20:
