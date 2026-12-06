@@ -4,8 +4,11 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-if ! python -c 'import oracledb' >/dev/null 2>&1; then
-    echo "ERROR: Python cannot import oracledb. Activate the ecommerce conda environment first." >&2
+PYTHON_BIN="${PYTHON_BIN:-python}"
+
+if ! "$PYTHON_BIN" -c 'import oracledb' >/dev/null 2>&1; then
+    echo "ERROR: $PYTHON_BIN cannot import oracledb. Activate the project virtualenv" >&2
+    echo "       (source .venv/bin/activate) or set PYTHON_BIN." >&2
     exit 1
 fi
 
@@ -15,7 +18,7 @@ docker compose up -d oracle
 # take longer than five minutes on slower disks, so wait up to ten minutes.
 for attempt in {1..120}; do
     if [[ "$(docker inspect -f '{{.State.Health.Status}}' ecommerce-oracle)" == "healthy" ]]; then
-        exec python -c 'from ingestion.oracle_payments import initialize_schema; initialize_schema()'
+        exec "$PYTHON_BIN" -c 'from ingestion.oracle_payments import initialize_schema; initialize_schema()'
     fi
     sleep 5
 done

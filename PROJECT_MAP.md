@@ -38,13 +38,14 @@ Mọi đơn hàng/thanh toán được ghi vào Oracle trước, kèm một dòn
 
 | File | Làm gì | Sửa khi |
 |---|---|---|
-| [`ingestion/oracle_payments.py`](ingestion/oracle_payments.py) | Tạo 5 bảng (ingested_events, catalog, orders, transactions, outbox + chỉ mục pending); `validate_event`; `process_event` | đổi luật thanh toán/từ chối |
-| [`producer/oracle_producer.py`](producer/oracle_producer.py) | Relay: lấy outbox `FOR UPDATE SKIP LOCKED`, gửi Kafka, đánh dấu `published_at` | đổi batch, tốc độ polling |
+| [`ingestion/oracle_payments.py`](ingestion/oracle_payments.py) | Tạo 5 bảng (ingested_events, catalog, orders, transactions, outbox + chỉ mục pending); `validate_event`; `process_event`. Catalog cố định giá dương đầu tiên (giá 0 chỉ là chỗ giữ chỗ). Mật khẩu/DSN mặc định khai báo một lần ở đầu file | đổi luật thanh toán/từ chối, luật giá |
+| [`producer/oracle_producer.py`](producer/oracle_producer.py) | Relay: lấy outbox `FOR UPDATE SKIP LOCKED`, gửi Kafka, đánh dấu `published_at` (UPDATE chia khúc 900 dòng vì giới hạn IN của Oracle); tự thử lại khi lỗi tạm thời (`--max-retries`, mặc định 10) | đổi batch, tốc độ polling, số lần thử lại |
 | [`scripts/init_oracle_payments.sh`](scripts/init_oracle_payments.sh) | Khởi tạo schema Oracle | |
 | [`scripts/reset_oracle.sh`](scripts/reset_oracle.sh) | Xóa dữ liệu Oracle từng dòng (chậm, an toàn) | |
-| [`scripts/reset_oracle_fast.sh`](scripts/reset_oracle_fast.sh) | Xóa nhanh bằng TRUNCATE | |
-| [`scripts/reset_kafka.sh`](scripts/reset_kafka.sh) | Xóa/tạo lại topic analytics và payments | |
-| [`tests/test_oracle_payments.py`](tests/test_oracle_payments.py) | Kiểm tra số tiền checkout, từ chối, idempotency trên Oracle thật | |
+| [`scripts/reset_oracle_fast.sh`](scripts/reset_oracle_fast.sh) | Xóa nhanh bằng TRUNCATE (tắt khóa ngoại → truncate → bật lại; lỗi SQL thì thoát mã khác 0). Chưa chạy thử trên Oracle thật | |
+| [`scripts/reset_kafka.sh`](scripts/reset_kafka.sh) | Xóa/tạo lại topic analytics và payments, xóa luôn các consumer group của dự án; từ chối chạy nếu lakehouse còn dữ liệu | |
+| [`tests/test_oracle_payments.py`](tests/test_oracle_payments.py) | Kiểm tra số tiền checkout, từ chối, idempotency, luật giá 0 trên Oracle thật (pytest tự bỏ qua nếu không có Oracle) | |
+| [`tests/test_oracle_units.py`](tests/test_oracle_units.py) | Test không cần Oracle: `validate_event`, chia khúc outbox, vòng thử lại của relay | |
 
 # CHƯƠNG 4. Kho hàng 3 tầng: Spark (Bronze → Silver → Gold)
 

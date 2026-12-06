@@ -9,6 +9,12 @@ from decimal import Decimal, InvalidOperation
 
 import oracledb
 
+# Development defaults, defined once. They must match docker-compose.yml and
+# .env.example (ORACLE_DSN, ORACLE_ADMIN_PASSWORD, ORACLE_APP_PASSWORD).
+DEFAULT_DSN = "localhost:1521/FREEPDB1"
+DEFAULT_ADMIN_PASSWORD = "OracleDev123"
+DEFAULT_APP_PASSWORD = "EcommerceDev123"
+
 TABLES = (
     """CREATE TABLE payment_ingested_events (
         event_id VARCHAR2(64 CHAR) PRIMARY KEY,
@@ -80,16 +86,16 @@ def ensure_app_user(dsn, admin_password, app_password):
 def connect_app():
     return oracledb.connect(
         user="ecommerce",
-        password=os.environ.get("ORACLE_APP_PASSWORD", "EcommerceDev123"),
-        dsn=os.environ.get("ORACLE_DSN", "localhost:1521/FREEPDB1"),
+        password=os.environ.get("ORACLE_APP_PASSWORD", DEFAULT_APP_PASSWORD),
+        dsn=os.environ.get("ORACLE_DSN", DEFAULT_DSN),
     )
 
 
 def initialize_schema():
     ensure_app_user(
-        os.environ.get("ORACLE_DSN", "localhost:1521/FREEPDB1"),
-        os.environ.get("ORACLE_ADMIN_PASSWORD", "OracleDev123"),
-        os.environ.get("ORACLE_APP_PASSWORD", "EcommerceDev123"),
+        os.environ.get("ORACLE_DSN", DEFAULT_DSN),
+        os.environ.get("ORACLE_ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD),
+        os.environ.get("ORACLE_APP_PASSWORD", DEFAULT_APP_PASSWORD),
     )
     with connect_app() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT table_name FROM user_tables")
@@ -202,10 +208,16 @@ def process_event(connection, event, analytics_topic, payments_topic):
 
             # The first incoming price seeds a demo catalogue. Later checkouts
             # use the price stored in Oracle, regardless of the incoming price.
+            # A price of 0 is a placeholder, not a real price (the public
+            # dataset has many zero-price rows): it is replaced by the first
+            # positive price seen. A product that never shows a positive price
+            # keeps 0, so its purchases are recorded with a zero amount.
             cursor.execute("""
                 MERGE INTO payment_catalog target
                 USING (SELECT :product_id AS product_id FROM dual) source
                 ON (target.product_id = source.product_id)
+                WHEN MATCHED THEN UPDATE SET target.unit_price = :unit_price
+                    WHERE target.unit_price = 0 AND :unit_price > 0
                 WHEN NOT MATCHED THEN INSERT (
                     product_id, unit_price, category_id, category_code, brand
                 ) VALUES (
