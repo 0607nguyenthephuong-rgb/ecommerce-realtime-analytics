@@ -18,7 +18,11 @@ if [[ "$mode" != "raw" && "$mode" != "enriched" ]]; then
   exit 2
 fi
 bash scripts/setup_recommendation.sh
-python -m recommendation.semantic.enrich --catalog "$catalog" "$@"
+if [[ "$mode" == "raw" ]]; then
+  python -m recommendation.semantic.enrich --catalog "$catalog" "$@" --vllm-model ""
+else
+  python -m recommendation.semantic.enrich --catalog "$catalog" "$@"
+fi
 mkdir -p recommendation-state/semantic
 python -m recommendation.semantic.index --mode "$mode" \
   --snapshot "recommendation-state/semantic/${mode}_neighbors.jsonl"

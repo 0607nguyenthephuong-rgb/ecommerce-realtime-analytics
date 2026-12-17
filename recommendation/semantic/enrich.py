@@ -21,6 +21,7 @@ from recommendation.config import postgres_dsn
 
 
 ENRICHMENT_VERSION = "catalog-grounded-v2"
+DEFAULT_VLM_MODEL = "HuggingFaceTB/SmolVLM-500M-Instruct"
 
 
 def source_text(row):
@@ -107,6 +108,18 @@ def enrich_with_retry(row, args):
             if attempt == args.vllm_retries:
                 raise
         time.sleep(min(2 ** attempt, 8) + random.uniform(0, 0.25))
+
+
+def ensure_vllm_ready(args):
+    """Fail before a catalog batch if the vision model is not being served."""
+    if not args.vllm_model:
+        return
+    with urlopen(args.vllm_url.rstrip("/") + "/models", timeout=5) as response:
+        models = json.load(response)
+    available = {row.get("id") for row in models.get("data", ())}
+    if args.vllm_model not in available:
+        raise RuntimeError(f"vLLM at {args.vllm_url} does not serve {args.vllm_model}; "
+                           f"available models: {sorted(str(item) for item in available)}")
 
 
 def catalog_batches(reader, size, limit):
@@ -196,13 +209,6 @@ UPSERT = """INSERT INTO reco_product_embedding
 
 def run(args):
     import psycopg
-    from sentence_transformers import SentenceTransformer
-
-    encoder_device = args.embedding_device or ("cpu" if args.vllm_model else None)
-    encoder = SentenceTransformer(args.embedding_model, **({"device": encoder_device}
-                                                           if encoder_device else {}))
-    if encoder.get_sentence_embedding_dimension() != 384:
-        raise ValueError("the semantic SQL schema requires a 384-dimensional model")
     if not 1 <= args.batch_size <= 1024:
         raise ValueError("batch-size must be between 1 and 1024")
     if not 1 <= args.vllm_concurrency <= args.batch_size:
@@ -212,6 +218,8 @@ def run(args):
         raise ValueError("invalid vLLM retry, token, or timeout setting")
     seen = changed = skipped = failed = 0
     started = time.monotonic()
+    encoder = None
+    checked_vllm = False
     with psycopg.connect(args.postgres_dsn) as connection, \
             open(args.catalog, newline="", encoding="utf-8-sig") as handle, \
             ThreadPoolExecutor(max_workers=args.vllm_concurrency) as executor:
@@ -248,11 +256,22 @@ def run(args):
                         print(f"product {product_id}: no catalog evidence", file=sys.stderr, flush=True)
                         continue
                     changed_rows.append((product_id, row, digest, available))
+                if changed_rows and args.vllm_model and not checked_vllm:
+                    ensure_vllm_ready(args)
+                    checked_vllm = True
                 vllm_started = time.monotonic()
                 prepared, errors = prepare_batch(changed_rows, args, executor)
                 vllm_seconds = time.monotonic() - vllm_started
                 failed += errors
                 embedding_started = time.monotonic()
+                if prepared and encoder is None:
+                    from sentence_transformers import SentenceTransformer
+
+                    encoder_device = args.embedding_device or ("cpu" if args.vllm_model else None)
+                    encoder = SentenceTransformer(args.embedding_model, **({"device": encoder_device}
+                                                                           if encoder_device else {}))
+                    if encoder.get_sentence_embedding_dimension() != 384:
+                        raise ValueError("the semantic SQL schema requires a 384-dimensional model")
                 payload = embed_batch(prepared, encoder, args.batch_size,
                                       args.vllm_model, args.embedding_model)
                 embedding_seconds = time.monotonic() - embedding_started
@@ -287,7 +306,7 @@ def main():
     parser.add_argument("--embedding-model", default="sentence-transformers/all-MiniLM-L6-v2")
     parser.add_argument("--embedding-device", default=None)
     parser.add_argument("--vllm-url", default=os.environ.get("RECO_VLLM_URL", "http://localhost:8001/v1"))
-    parser.add_argument("--vllm-model", default=os.environ.get("RECO_VLLM_MODEL"))
+    parser.add_argument("--vllm-model", default=os.environ.get("RECO_VLLM_MODEL", DEFAULT_VLM_MODEL))
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--vllm-concurrency", type=int, default=4)

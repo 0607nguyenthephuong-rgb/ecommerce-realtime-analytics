@@ -62,6 +62,8 @@ separate product catalog CSV with `product_id` and at least one of `title`,
 `description`, `specifications`, or `image_url`. Optional columns are `category`,
 `brand`, and `available` (`true` or `false`). A one-product wiring example is
 in `examples/product_catalog.csv`; use real catalog metadata for evaluation.
+The example leaves `image_url` empty; add a real image URL before testing
+vision enrichment.
 
 ```text
 Catalog CSV (text and optional image)
@@ -86,12 +88,28 @@ Images require human review or an independent visual validator before using
 the generated claims in a production catalog. The online worker never calls
 vLLM or Sentence Transformers.
 
-Install the optional embedding dependencies in the environment that runs the
-offline worker. Start a vLLM OpenAI-compatible server separately when testing
-the enriched branch. `RECO_VLLM_URL` defaults to `http://localhost:8001/v1`;
-`RECO_VLLM_MODEL` must be the model name served there. A text-only run can use
-`vllm serve MODEL --port 8001` in a separate terminal; choose a model that
-supports structured JSON output. GPU and image support depend on that model.
+The temporary vision model is `HuggingFaceTB/SmolVLM-500M-Instruct`. It accepts
+text and one product image and produces text; the worker asks it for a JSON
+description and attributes. It is an inexpensive experiment model, so review
+visual claims before trusting them. The embedding model remains
+`sentence-transformers/all-MiniLM-L6-v2` and embeds the generated text, not
+the image pixels. The `raw` experiment never calls vLLM, even if
+`RECO_VLLM_MODEL` is set.
+
+Install the optional embedding dependencies in the offline worker environment.
+In another terminal with a compatible GPU, install/start the vLLM server:
+
+```bash
+python -m pip install vllm
+vllm serve HuggingFaceTB/SmolVLM-500M-Instruct \
+  --host 127.0.0.1 --port 8001 --max-model-len 4096 \
+  --limit-mm-per-prompt '{"image": 1}'
+```
+
+The worker checks `/v1/models` before processing the first changed product. Its default URL
+is `http://localhost:8001/v1`. Set `RECO_VLLM_URL` and `RECO_VLLM_MODEL` only
+when using another server or model. The vLLM server must be able to fetch each
+`image_url`; local filesystem paths need an explicit vLLM media-path setting.
 
 ```bash
 conda activate ecommerce
@@ -101,8 +119,7 @@ docker compose up -d postgres kafka
 # Experiment A: embeddings of original catalog text; no generative model call.
 bash scripts/enrich_product_catalog.sh /path/to/catalog.csv raw
 
-# Experiment B: embeddings of text augmented by vLLM; start vLLM first.
-export RECO_VLLM_MODEL=your-served-model-name
+# Experiment B: embeddings of text augmented by the default SmolVLM model.
 bash scripts/enrich_product_catalog.sh /path/to/catalog.csv enriched
 ```
 

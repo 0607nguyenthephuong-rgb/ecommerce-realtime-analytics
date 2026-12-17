@@ -126,3 +126,26 @@ def test_catalog_batches_obey_row_limit_even_with_multiline_csv():
     reader = csv.DictReader(io.StringIO('product_id,description\n1,"first\nline"\n2,second\n3,third\n'))
     batches = list(catalog_batches(reader, size=2, limit=2))
     assert [[row["product_id"] for row in batch] for batch in batches] == [["1", "2"]]
+
+
+def test_default_vision_model_and_server_model_check(monkeypatch):
+    import io
+    import json
+    import pytest
+    from recommendation.semantic import enrich
+
+    assert enrich.DEFAULT_VLM_MODEL == "HuggingFaceTB/SmolVLM-500M-Instruct"
+    urls = []
+
+    def fake_open(url, timeout):
+        urls.append(url)
+        return io.BytesIO(json.dumps({"data": [{"id": enrich.DEFAULT_VLM_MODEL}]}).encode())
+
+    monkeypatch.setattr(enrich, "urlopen", fake_open)
+    args = SimpleNamespace(vllm_model=enrich.DEFAULT_VLM_MODEL,
+                           vllm_url="http://localhost:8001/v1")
+    enrich.ensure_vllm_ready(args)
+    assert urls == ["http://localhost:8001/v1/models"]
+    args.vllm_model = "wrong-model"
+    with pytest.raises(RuntimeError, match="does not serve"):
+        enrich.ensure_vllm_ready(args)
