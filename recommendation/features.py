@@ -82,7 +82,8 @@ def build_features(context, candidates, stores, schema=FEATURES):
             "repeat_interval_support": repeat.get("interval_support", 0),
             "repeat_interval_ratio": age/(interval/86400) if interval and not math.isnan(age) else float("nan"),
             "retrieval_score": candidate.score,
-            **{f"retrieval_{name}": int(name in candidate.sources) for name in ("covisitation", "category", "brand", "repeat", "trending", "fallback")},
+            **{f"retrieval_{name}": int(name in candidate.sources) for name in ("covisitation", "category", "brand", "repeat", "trending", "fallback", "semantic")},
+            "semantic_similarity": stores.semantic_similarity(candidate.product_id, context) if "semantic" in candidate.sources else 0.0,
             "session_snapshot_stale": int(context.get("session_stale", False)),
             "profile_expired": int(context.get("profile_expired", False)),
         }

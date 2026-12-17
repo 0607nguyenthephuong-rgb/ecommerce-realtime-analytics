@@ -1,5 +1,7 @@
 """Snapshot-consistent PostgreSQL adapter for shared retrieval and features."""
 from collections import defaultdict
+import os
+from pathlib import Path
 
 from .. import candidate_policy as policy
 
@@ -37,6 +39,25 @@ class PostgresStore:
             elif source == "repeat":
                 repeated = context.get("profile", {}).get("repeat", {})
                 return sorted(((int(item), float(value["count"])) for item, value in repeated.items()), key=lambda row: (-row[1], row[0]))[:limit]
+            elif source == "semantic":
+                seeds = list(context.get("recent_items", ())[-policy.SEED_ITEMS:])
+                if not seeds:
+                    return []
+                expected = Path(os.environ["RECO_SEMANTIC_SNAPSHOT"]).stem.rsplit("-", 1)[-1]
+                cursor.execute("SELECT version FROM reco_semantic_control WHERE id=1")
+                current = cursor.fetchone()
+                if not current or current[0] != expected:
+                    raise RuntimeError(f"semantic index version mismatch: expected {expected}, published {current}")
+                cursor.execute("""SELECT n.source_item, n.target_item, n.similarity
+                    FROM reco_semantic_neighbors n
+                    JOIN reco_product_embedding e ON e.product_id=n.target_item AND e.is_searchable
+                    WHERE n.source_item = ANY(%s)
+                    AND n.index_version = (SELECT version FROM reco_semantic_control WHERE id=1)""", (seeds,))
+                by_seed = defaultdict(list)
+                for seed, target, score in cursor.fetchall():
+                    by_seed[int(seed)].append((int(target), float(score)))
+                self._semantic_scores = policy.semantic_scores(seeds, lambda seed: by_seed.get(seed, ()))
+                return policy.ranked(self._semantic_scores, limit)
             elif source == "trending":
                 cursor.execute("""
                     SELECT product_id, score FROM reco_rt_trending
@@ -69,7 +90,18 @@ class PostgresStore:
             """, (list(candidate_ids),))
             for item, payload, category, brand in cursor:
                 self._products[item] = {**payload, "category_key": category, "brand_key": brand}
+            cursor.execute("""SELECT product_id,title,attributes FROM reco_product_embedding
+                WHERE is_searchable AND product_id=ANY(%s)""", (list(candidate_ids),))
+            for item, title, attributes in cursor:
+                if item not in self._products:
+                    attributes = attributes or {}
+                    self._products[item] = {"title": title,
+                        "category_key": attributes.get("category"),
+                        "brand_key": attributes.get("brand")}
         return set(self._products)
 
     def product(self, product_id, context):
         return self._products.get(product_id, {})
+
+    def semantic_similarity(self, product_id, context):
+        return getattr(self, "_semantic_scores", {}).get(product_id, 0.0)

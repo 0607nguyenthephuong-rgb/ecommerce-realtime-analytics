@@ -21,7 +21,7 @@ def build_neighbor_index(sessions, cutoff, config):
 
 
 class ReplayStore:
-    def __init__(self, events=(), sessions=(), cutoff=None, config=None, neighbor_index=None):
+    def __init__(self, events=(), sessions=(), cutoff=None, config=None, neighbor_index=None, semantic_index=None):
         self.events = [e for e in events if e.event_time < cutoff]
         self.sessions = [s for s in sessions if s.last_time < cutoff]
         self.cutoff = cutoff
@@ -50,6 +50,8 @@ class ReplayStore:
         # the way serving reuses the index published with the last bundle.
         self.neighbor_index = neighbor_index if neighbor_index is not None else \
             build_neighbor_index(self.sessions, cutoff, config)
+        self.semantic_index = semantic_index or {}
+        self._semantic_scores = {}
 
     def active_products(self, context, candidate_ids=None):
         start = calendar_window_start(self.cutoff, self.config["product"]["catalog_active_lookback_days"])
@@ -84,6 +86,10 @@ class ReplayStore:
             repeated = context.get("profile", {}).get("repeat", {})
             return sorted(((int(item), float(row["count"])) for item, row in repeated.items()),
                           key=lambda row: (-row[1], row[0]))[:limit]
+        if source == "semantic":
+            self._semantic_scores = policy.semantic_scores(
+                context.get("recent_items", ()), lambda seed: self.semantic_index.get(seed, ()))
+            return policy.ranked(self._semantic_scores, limit)
         if source == "trending":
             return self._trending(limit)
         raise ValueError(f"unknown source: {source}")
@@ -110,3 +116,6 @@ class ReplayStore:
                 "purchases_30d": counts[30]["purchase"],
                 "purchase_view_ratio": counts[7]["purchase"] / max(views_7d, 1),
                 "age_days": max((self.cutoff - first).total_seconds() / 86400, 0)}
+
+    def semantic_similarity(self, product_id, context):
+        return self._semantic_scores.get(product_id, 0.0)

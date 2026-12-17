@@ -1,0 +1,2 @@
+product_id,title,description,specifications,category,brand,available,image_url
+99112345,Demo checkout product,Demo checkout product for pipeline testing,,demo.checkout,Demo,true,

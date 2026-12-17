@@ -43,6 +43,13 @@ def load_config(path=DEFAULT_CONFIG):
         config = yaml.safe_load(handle)
     if config["schema_version"] != 1 or config["clock"]["timezone"] != "UTC":
         raise ValueError("Unsupported recommendation schema or timezone")
+    if os.environ.get("RECO_SEMANTIC_ENABLED") == "1":
+        config["candidates"]["semantic_enabled"] = True
+        snapshot = os.environ.get("RECO_SEMANTIC_SNAPSHOT", "")
+        version = Path(snapshot).stem.rsplit("-", 1)[-1]
+        if not snapshot or len(version) != 16 or any(ch not in "0123456789abcdef" for ch in version):
+            raise ValueError("RECO_SEMANTIC_SNAPSHOT must point to a versioned semantic snapshot")
+        config["candidates"]["semantic_index_version"] = version
     return config
 
 

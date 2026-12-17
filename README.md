@@ -41,6 +41,7 @@ ecommerce/
 ├── producer/             # Legacy Oracle CSV replay and outbox relay
 ├── streaming/            # Spark Bronze, Silver, and Gold jobs
 ├── recommendation/       # Feature batches, retrieval, training, API
+│   └── semantic/          # Optional offline vLLM enrichment and vector index publisher
 ├── flink-recommendation/ # Flink session and trending job
 ├── configs/              # Recommendation settings
 ├── deploy/               # PostgreSQL migration and Flink configuration
@@ -52,6 +53,119 @@ ecommerce/
 ├── requirements.txt      # Pipeline Python dependencies
 └── requirements-recommendation.txt # Recommendation Python dependencies
 ```
+
+## Optional semantic recommendation branch
+
+The base CSV only carries product IDs, category, brand and price. It does not
+contain trustworthy titles, descriptions, specifications or images. Supply a
+separate product catalog CSV with `product_id` and at least one of `title`,
+`description`, `specifications`, or `image_url`. Optional columns are `category`,
+`brand`, and `available` (`true` or `false`). A one-product wiring example is
+in `examples/product_catalog.csv`; use real catalog metadata for evaluation.
+
+```text
+Catalog CSV (text and optional image)
+    ├── raw text ────────────────────────────────► Sentence Transformer ─► raw vector
+    └── vLLM (offline description + attributes) ─► Sentence Transformer ─► enriched vector
+                                                                        │
+                                                                        ▼
+                                                          PostgreSQL + pgvector
+                                                                        │
+                                     asynchronous index publisher: availability,
+                                     nearest neighbors, versioned replay snapshot
+                                                                        │
+Kafka event ─► session + profile ─► behavioral candidates + semantic candidates
+                                         └────────► candidate fusion ─► LightGBM ─► Top-K
+```
+
+vLLM runs only during catalog updates. Use a text model for text-only rows and
+a vision-capable vLLM model if `image_url` is present. The worker requests a
+structured JSON description and attributes; text-only attributes and
+descriptive terms must be grounded in source text or that product is skipped.
+Images require human review or an independent visual validator before using
+the generated claims in a production catalog. The online worker never calls
+vLLM or Sentence Transformers.
+
+Install the optional embedding dependencies in the environment that runs the
+offline worker. Start a vLLM OpenAI-compatible server separately when testing
+the enriched branch. `RECO_VLLM_URL` defaults to `http://localhost:8001/v1`;
+`RECO_VLLM_MODEL` must be the model name served there. A text-only run can use
+`vllm serve MODEL --port 8001` in a separate terminal; choose a model that
+supports structured JSON output. GPU and image support depend on that model.
+
+```bash
+conda activate ecommerce
+python -m pip install -r requirements-semantic.txt
+docker compose up -d postgres kafka
+
+# Experiment A: embeddings of original catalog text; no generative model call.
+bash scripts/enrich_product_catalog.sh /path/to/catalog.csv raw
+
+# Experiment B: embeddings of text augmented by vLLM; start vLLM first.
+export RECO_VLLM_MODEL=your-served-model-name
+bash scripts/enrich_product_catalog.sh /path/to/catalog.csv enriched
+```
+
+Offline enrichment processes 64 catalog rows per batch by default. Up to 4
+vLLM requests run concurrently within that bounded batch; the vLLM server can
+schedule them together. Sentence Transformers encodes each batch of raw text
+and each batch of enriched text in separate batched calls. Unchanged products
+are skipped by source hash. Temporary vLLM HTTP/network errors are retried up
+to 3 times with backoff; invalid model output is reported and left for a later
+rerun. The script exits with an error if any products failed, so it does not
+publish a partial new index. Progress and products per second are printed for
+each batch. Tune concurrency to available GPU memory, for example:
+
+```bash
+bash scripts/enrich_product_catalog.sh /path/to/catalog.csv enriched \
+  --batch-size 32 --vllm-concurrency 2 --vllm-max-tokens 192 \
+  --vllm-max-input-chars 3000
+```
+
+When vLLM and embeddings share one GPU, the worker defaults the embedding
+model to CPU to avoid keeping both models on that GPU. Use
+`--embedding-device cuda` only when memory allows it. Batch logs report vLLM
+time and embedding time separately so these settings can be tuned from actual
+throughput rather than guessed.
+
+The script prints a versioned `recommendation-state/semantic/*-VERSION.jsonl`
+snapshot. Set `RECO_SEMANTIC_SNAPSHOT` to the snapshot for the experiment you
+want and keep it unchanged while training. Train a **new** model and start
+the API/worker with the same flag; the feature schema now includes
+`retrieval_semantic` and `semantic_similarity`, so older model artifacts are
+incompatible and must be retrained.
+For historical evaluation, build the catalog snapshot only from metadata that
+was already available at that training cutoff; otherwise product descriptions
+from the future would leak into the replay.
+
+```bash
+export RECO_SEMANTIC_ENABLED=1
+export RECO_SEMANTIC_SNAPSHOT="$PWD/recommendation-state/semantic/raw_neighbors-VERSION.jsonl"
+RECO_DATASET_VERSION=first-month-semantic-raw-v1 RECO_ACTIVATE_MODEL=1 \
+  bash scripts/train_first_month_model.sh
+bash scripts/run_simple_recommendation.sh
+```
+
+For a comparison, repeat with the enriched snapshot and a different dataset
+version, then compare candidate Recall@K, NDCG@K and API p95 latency against
+the behavioral baseline. Do not change the snapshot between training and
+evaluation. Only one semantic index version is published for online serving
+at a time; republish the matching mode before switching the API to a different
+snapshot/model pair. The API fails if its snapshot version and published index
+differ. Existing `reco_product` rows provide session/product features;
+new catalog-only products can enter semantic retrieval with missing behavioral
+features until events arrive.
+
+The index publisher runs outside the request path. New products are searchable
+as soon as their embedding is published. `available=false` or an inactive
+serving catalog row marks them inactive but retains embeddings. A later catalog
+update can reactivate them without rerunning vLLM if the source has not changed.
+Low interaction counts alone do not deactivate products. The publisher builds
+at most 40 vector neighbors per product by default and stores those results in
+`reco_semantic_neighbors`; serving reads the materialized neighbors, which
+avoids a vector search on every event. Run the publisher again after catalog
+updates. For a large catalog, benchmark this offline build and consider
+incremental refresh of only changed products.
 
 The `lakehouse/` and `logs/` directories are created at runtime and are not tracked by Git.
 

@@ -30,6 +30,14 @@ def covisit_scores(recent_items, neighbors_of):
     return scores
 
 
+def semantic_scores(recent_items, neighbors_of):
+    """Recency-weighted mean cosine similarity across available session seeds."""
+    seeds = list(recent_items)[-SEED_ITEMS:]
+    denominator = sum(1.0 / (1 + position) for position in range(len(seeds))) or 1.0
+    scores = covisit_scores(seeds, neighbors_of)
+    return {item: score / denominator for item, score in scores.items()}
+
+
 def preferred_values(context, kind):
     """Top categories/brands: the session's if it has any, else the long-term profile's."""
     preference = context.get("session", {}).get(f"{kind}_affinity") or \

@@ -22,7 +22,8 @@ FEATURES = (
     "repeat_days_since_last", "repeat_mean_interval_days", "repeat_interval_support",
     "repeat_interval_ratio", "retrieval_score", "retrieval_covisitation",
     "retrieval_category", "retrieval_brand", "retrieval_repeat", "retrieval_trending",
-    "retrieval_fallback", "session_snapshot_stale", "profile_expired",
+    "retrieval_fallback", "retrieval_semantic", "semantic_similarity",
+    "session_snapshot_stale", "profile_expired",
 )
 
 SCHEMA_HASH = hashlib.sha256(json.dumps(FEATURES, separators=(",", ":")).encode()).hexdigest()

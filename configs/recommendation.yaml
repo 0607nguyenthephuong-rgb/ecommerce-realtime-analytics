@@ -60,6 +60,8 @@ candidates:
   brand_budget: 20
   repeat_budget: 20
   trending_budget: 50
+  semantic_budget: 40
+  semantic_enabled: false
   reserved_per_nonempty_source: 10
   exclude_current_cart: false
   exclude_purchased_in_current_session: true

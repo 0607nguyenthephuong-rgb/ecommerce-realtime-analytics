@@ -1,0 +1,2 @@
+-r requirements-recommendation.txt
+sentence-transformers>=3,<6

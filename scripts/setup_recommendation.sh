@@ -11,6 +11,8 @@ for _ in $(seq 1 30); do
 done
 docker exec -i ecommerce-postgres psql -v ON_ERROR_STOP=1 -U ecommerce -d ecommerce \
   < deploy/postgres/init/02_recommendation_tables.sql
+docker exec -i ecommerce-postgres psql -v ON_ERROR_STOP=1 -U ecommerce -d ecommerce \
+  < deploy/postgres/init/03_recommendation_semantic.sql
 # closed_sessions và late_events không còn được job Flink ghi (không ai đọc);
 # sự kiện muộn/không hợp lệ được ghi cảnh báo trong log của job.
 for topic in ecommerce.reco.session_snapshots ecommerce.reco.trending_snapshots; do

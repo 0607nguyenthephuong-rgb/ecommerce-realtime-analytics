@@ -15,6 +15,17 @@ from .stores.replay import ReplayStore, build_neighbor_index
 from .time_utils import stable_key
 
 
+def _semantic_snapshot(path):
+    import json
+    result = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            row = json.loads(line)
+            result.setdefault(int(row["source_item"]), []).append(
+                (int(row["target_item"]), float(row["similarity"])))
+    return result
+
+
 def _say(text):
     print(text, file=sys.stderr, flush=True)
 
@@ -63,6 +74,12 @@ def iter_replay(events, config, observed_until, window=None, progress=True):
     holding every feature vector in memory.
     """
     events = sorted({event.event_id: event for event in events}.values(), key=lambda event: event.key)
+    semantic_index = {}
+    if config["candidates"].get("semantic_enabled", False):
+        snapshot = os.environ.get("RECO_SEMANTIC_SNAPSHOT")
+        if not snapshot:
+            raise ValueError("RECO_SEMANTIC_SNAPSHOT is required for semantic training replay")
+        semantic_index = _semantic_snapshot(snapshot)
     if len(events) > 100_000:
         raise ValueError("reference replay limited to 100k events; use batch runner")
     cap = int(os.environ.get("RECO_REPLAY_QUERIES") or
@@ -150,7 +167,8 @@ def iter_replay(events, config, observed_until, window=None, progress=True):
         # Store sees only events strictly earlier than cutoff. The triggering
         # event may contribute to the current session context above.
         store = ReplayStore(seen, (), event.event_time, config,
-                            neighbor_index=neighbor_index_for(event.event_time.date()))
+                            neighbor_index=neighbor_index_for(event.event_time.date()),
+                            semantic_index=semantic_index)
         candidates = generate_candidates(context, store, config["candidates"])
         query = Query(stable_key("query-v1", event.user_id, event.event_id), event.user_id,
                       event.event_time, current.key, event.event_id,
